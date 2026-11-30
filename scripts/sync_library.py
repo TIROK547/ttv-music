@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from typing import BinaryIO
 from urllib.parse import unquote, urlsplit
 
-from telethon import TelegramClient
+from telethon import TelegramClient, errors
 from telethon.sessions import StringSession
 from telethon.tl.types import Channel, InputMessagesFilterMusic, Message
 from vercel import blob
@@ -22,6 +22,8 @@ from library import Library, PublishedTrack
 
 PART_SIZE = 32 * 1024 * 1024
 CHUNK_SIZE = 1024 * 1024
+TELEGRAM_DOWNLOAD_IDLE_TIMEOUT = 90
+TELEGRAM_PROGRESS_INTERVAL = 15
 
 
 def track_filename(title: str, artist: str, ext: str) -> str:
@@ -102,6 +104,48 @@ async def upload_file(pathname: str, path: Path, content_type: str) -> blob.PutR
     return await retry_upload(pathname, attempt)
 
 
+async def download_telegram_media(
+    tg: TelegramClient, message: Message, path: Path | None = None,
+) -> str | bytes | None:
+    label = f"track {message.id}" if path is not None else f"cover for track {message.id}"
+    print(f"Downloading {label} from Telegram", flush=True)
+    loop = asyncio.get_running_loop()
+
+    def report_progress(received: int, total: int | None) -> None:
+        nonlocal last_bytes, next_log
+        if received == last_bytes:
+            return
+        now = loop.time()
+        last_bytes = received
+        deadline.reschedule(now + TELEGRAM_DOWNLOAD_IDLE_TIMEOUT)
+        if now >= next_log:
+            progress = f"{received:,} of {total:,} bytes" if total else f"{received:,} bytes"
+            print(f"Downloading {label} from Telegram: {progress}", flush=True)
+            next_log = now + TELEGRAM_PROGRESS_INTERVAL
+
+    for attempt, delay in enumerate((5, 10, None), start=1):
+        last_bytes = 0
+        next_log = loop.time() + TELEGRAM_PROGRESS_INTERVAL
+        deadline = asyncio.timeout(TELEGRAM_DOWNLOAD_IDLE_TIMEOUT)
+        try:
+            async with deadline:
+                return await tg.download_media(
+                    message,
+                    file=str(path) if path is not None else bytes,
+                    thumb=None if path is not None else -1,
+                    progress_callback=report_progress,
+                )
+        except (TimeoutError, ConnectionError, EOFError, errors.ServerError, errors.TimedOutError) as error:
+            detail = (
+                f"no bytes received for {TELEGRAM_DOWNLOAD_IDLE_TIMEOUT}s"
+                if deadline.expired() else type(error).__name__
+            )
+            if delay is None:
+                raise RuntimeError(f"Telegram download of {label} failed after {attempt} attempts ({detail})") from error
+            print(f"Telegram download of {label} failed ({detail}); retrying in {delay}s", flush=True)
+            await asyncio.sleep(delay)
+
+
 async def publish_track(
     tg: TelegramClient,
     message: Message,
@@ -119,13 +163,14 @@ async def publish_track(
     stored_audio = existing.get(audio_path)
     if stored_audio is None:
         local = workspace / f"{message.id}.audio"
-        saved = await tg.download_media(message, file=str(local))
+        saved = await download_telegram_media(tg, message, local)
         if not saved or not local.is_file():
             raise RuntimeError(f"Could not download track {message.id} from Telegram")
         size = local.stat().st_size
         if not size or (file.size and size != file.size):
             raise RuntimeError(f"Incomplete Telegram download for track {message.id}")
         content_type = file.mime_type or mimetypes.guess_type(filename)[0] or "audio/mpeg"
+        print(f"Uploading track {message.id} to Vercel Blob ({size:,} bytes)", flush=True)
         audio_url = (await upload_file(audio_path, local, content_type)).url
     else:
         size = stored_audio.size
@@ -138,8 +183,8 @@ async def publish_track(
         if stored_cover is not None:
             cover_url = stored_cover.url
         else:
-            thumbnail = await tg.download_media(message, file=bytes, thumb=-1)
-            if thumbnail:
+            thumbnail = await download_telegram_media(tg, message)
+            if isinstance(thumbnail, bytes) and thumbnail:
                 cover = await upload_bytes(cover_path, thumbnail, "image/jpeg")
                 cover_url = cover.url
 
@@ -170,6 +215,7 @@ async def publish_archive(
     if pathname in existing:
         return existing[pathname].url
 
+    print(f"Building ZIP for {len(ordered)} tracks", flush=True)
     names = set()
     path = workspace / "library.zip"
     with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as archive:
@@ -186,6 +232,7 @@ async def publish_archive(
                     with archive.open(name, "w", force_zip64=True) as entry:
                         async for chunk in audio:
                             entry.write(chunk)
+    print(f"Uploading library ZIP to Vercel Blob ({path.stat().st_size:,} bytes)", flush=True)
     return (await upload_file(pathname, path, "application/zip")).url
 
 
@@ -212,6 +259,7 @@ async def sync_library(tg: TelegramClient, channel: str, workspace: Path):
         result = await blob.get_blob(index.url, access="public")
         previous = Library.model_validate_json(result.body)
 
+    print(f"Checking Telegram channel @{channel} for music ({len(existing)} objects already in Blob)", flush=True)
     tracks = {}
     async for message in tg.iter_messages(entity, filter=InputMessagesFilterMusic):
         if message.file and message.document:
@@ -230,7 +278,7 @@ async def sync_library(tg: TelegramClient, channel: str, workspace: Path):
         )
         url = result.url
         print(f"Published {len(tracks)} tracks")
-    print(f"LIBRARY_URL={url}")
+    print(f"LIBRARY_URL={url}", flush=True)
 
     # Keep the previous snapshot readable while CDN and function caches refresh.
     if previous is not None and datetime.now(UTC) - index.uploaded_at >= timedelta(minutes=20):
@@ -258,9 +306,11 @@ async def main():
         raise SystemExit("API_ID must be a number") from None
 
     tg = TelegramClient(
-        StringSession(env["TG_SESSION"]), api_id, env["API_HASH"], receive_updates=False,
+        StringSession(env["TG_SESSION"]), api_id, env["API_HASH"],
+        receive_updates=False, raise_last_call_error=True,
     )
     try:
+        print(f"Connecting to Telegram for @{channel}", flush=True)
         await tg.connect()
         if not await tg.is_user_authorized():
             raise SystemExit("TG_SESSION is invalid or expired; run login.py to create a new one")
