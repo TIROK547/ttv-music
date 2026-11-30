@@ -5,6 +5,7 @@ import mimetypes
 import os
 import re
 import zipfile
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -31,6 +32,41 @@ def track_filename(title: str, artist: str, ext: str) -> str:
     return (safe or "track") + ext
 
 
+async def retry_upload(pathname: str, upload: Callable[[], Awaitable[blob.PutResult]]) -> blob.PutResult:
+    for delay in (2, 4, 8):
+        try:
+            return await upload()
+        except blob.BlobError as error:
+            status = error.status_code
+            # The SDK wraps connection failures in BlobUnknownError without an HTTP status.
+            if not (
+                (status is None and isinstance(error, blob.BlobUnknownError))
+                or status in (408, 429)
+                or 500 <= (status or 0) < 600
+            ):
+                raise
+            if isinstance(error, blob.BlobServiceRateLimited):
+                if error.retry_after > 60:
+                    raise
+                delay = max(delay, error.retry_after)
+            reason = f"HTTP {status}" if status else type(error.__cause__ or error).__name__
+            print(f"Vercel Blob upload of {pathname!r} failed ({reason}); retrying in {delay}s", flush=True)
+            await asyncio.sleep(delay)
+    return await upload()
+
+
+async def upload_bytes(
+    pathname: str, data: bytes, content_type: str, *, cache_control_max_age: int | None = None,
+) -> blob.PutResult:
+    return await retry_upload(
+        pathname,
+        lambda: blob.put_blob(
+            pathname, data, access="public", content_type=content_type,
+            allow_overwrite=True, cache_control_max_age=cache_control_max_age,
+        ),
+    )
+
+
 async def file_chunks(file: BinaryIO, length: int):
     while length:
         chunk = await asyncio.to_thread(file.read, min(length, CHUNK_SIZE))
@@ -42,22 +78,28 @@ async def file_chunks(file: BinaryIO, length: int):
 
 async def upload_file(pathname: str, path: Path, content_type: str) -> blob.PutResult:
     size = path.stat().st_size
-    with path.open("rb") as file:
-        if size < 100 * 1024 * 1024:
-            return await blob.put_blob(
-                pathname,
-                file_chunks(file, size),
-                access="public",
-                content_length=size,
-                content_type=content_type,
-            )
-        async with blob.multipart_upload_blob(
-            pathname, access="public", content_type=content_type,
-        ) as upload:
-            for offset in range(0, size, PART_SIZE):
-                length = min(PART_SIZE, size - offset)
-                await upload.upload_part(file_chunks(file, length), content_length=length)
-        return upload.result
+
+    async def attempt() -> blob.PutResult:
+        # Start from byte zero on retry. The previous request may have stored these same bytes.
+        with path.open("rb") as file:
+            if size < 100 * 1024 * 1024:
+                return await blob.put_blob(
+                    pathname,
+                    file_chunks(file, size),
+                    access="public",
+                    content_length=size,
+                    content_type=content_type,
+                    allow_overwrite=True,
+                )
+            async with blob.multipart_upload_blob(
+                pathname, access="public", content_type=content_type, allow_overwrite=True,
+            ) as upload:
+                for offset in range(0, size, PART_SIZE):
+                    length = min(PART_SIZE, size - offset)
+                    await upload.upload_part(file_chunks(file, length), content_length=length)
+            return upload.result
+
+    return await retry_upload(pathname, attempt)
 
 
 async def publish_track(
@@ -98,9 +140,7 @@ async def publish_track(
         else:
             thumbnail = await tg.download_media(message, file=bytes, thumb=-1)
             if thumbnail:
-                cover = await blob.put_blob(
-                    cover_path, thumbnail, access="public", content_type="image/jpeg",
-                )
+                cover = await upload_bytes(cover_path, thumbnail, "image/jpeg")
                 cover_url = cover.url
 
     return PublishedTrack(
@@ -185,9 +225,8 @@ async def sync_library(tg: TelegramClient, channel: str, workspace: Path):
         print(f"Library unchanged ({len(tracks)} tracks)")
     else:
         # Publish the index last so a failed sync leaves the working library available.
-        result = await blob.put_blob(
-            index_path, library.model_dump_json().encode(), access="public",
-            content_type="application/json", allow_overwrite=True, cache_control_max_age=60,
+        result = await upload_bytes(
+            index_path, library.model_dump_json().encode(), "application/json", cache_control_max_age=60,
         )
         url = result.url
         print(f"Published {len(tracks)} tracks")
