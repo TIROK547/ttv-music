@@ -4,7 +4,6 @@ services:
     restart: unless-stopped
     env_file: .env
     ports: ["127.0.0.1:8000:8000"] # only reachable through the reverse proxy
-    volumes: ["./data:/data"]
 
   # Optional HTTPS front door (self-signed cert from scripts/make-cert.sh).
   # Start with:  docker compose --profile https up -d --build

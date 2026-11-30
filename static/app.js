@@ -17,7 +17,7 @@ const LS = {
 };
 const CFG = Object.assign(
   {
-    name: "TIROK Music",
+    name: "TTV Music",
     channel: "",
     channelTitle: "",
     theme: "terminal",
@@ -74,7 +74,10 @@ $$("[data-ic]").forEach((e) => (e.innerHTML = ic(e.dataset.ic)));
 /* ---------- state ---------- */
 // two audio elements: the idle one preloads the next track so playback continues without a gap
 const A = [new Audio(), new Audio()];
-A.forEach((a) => (a.preload = "none"));
+A.forEach((a) => {
+  a.preload = "none";
+  a.crossOrigin = "anonymous";
+});
 let au = A[0],
   ai = 0,
   pre = null,
@@ -929,6 +932,7 @@ function frame(t) {
 }
 
 /* ---------- data ---------- */
+let lastTrackList;
 async function load(poll) {
   try {
     const r = await fetch(
@@ -936,22 +940,30 @@ async function load(poll) {
       poll ? { headers: { "X-Poll": "1" } } : undefined,
     );
     if (r.status === 503) {
-      if (!poll)
+      if (!poll) {
+        const data = await r.json();
         $("#st").textContent =
-          "The server is at its hourly listener limit. Try again later.";
+          data.error === "busy"
+            ? "The server is at its hourly listener limit. Try again later."
+            : data.detail || "The music library is unavailable. Try again later.";
+        $("#stats").textContent = "Library unavailable";
+      }
       return false;
     }
-    const d = await r.json();
-    const changed =
-      d.length !== T.length || d.some((t, i) => t.id !== T[i]?.id);
-    T = d;
-    if (changed) {
+    if (!r.ok) throw new Error("Could not load tracks");
+    const data = await r.text();
+    if (data !== lastTrackList) {
+      T = JSON.parse(data);
+      lastTrackList = data;
       render();
       stats();
     }
     return true;
   } catch {
-    if (!poll) $("#st").textContent = "Could not load tracks.";
+    if (!poll) {
+      $("#st").textContent = "Could not load tracks.";
+      $("#stats").textContent = "Library unavailable";
+    }
     return false;
   }
 }

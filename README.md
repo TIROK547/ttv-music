@@ -1,76 +1,73 @@
-# TIROK Music
+# TTV Music
 
-A small, self-hosted web player for the music posted in a public Telegram channel.
-Point it at a channel, and it gives you a clean player, a searchable library, and a one-click zip of everything.
+A Vercel-ready version of [TT Music](https://github.com/TIROK547/tt-music) for playing music posted in a public Telegram channel.
+It keeps the searchable library, four player themes, and one-click zip download.
 
-- **Backend:** FastAPI + [Telethon](https://docs.telethon.dev). It reads the channel, caches the audio on disk, and streams it with seeking support.
-- **Frontend:** plain HTML, CSS and JavaScript (no build step), with four themes: terminal (default), spotify-style, cyberpunk, and a quiet study mode.
-- **Light:** one Python process, no database. A JSON index plus the cached files in `./data`.
+- **Player:** FastAPI on Vercel and plain HTML, CSS, and JavaScript. Audio, covers, and the zip are served by Vercel Blob, which supports seeking and large downloads.
+- **Sync:** one GitHub Actions job reads the channel with [Telethon](https://docs.telethon.dev), uploads new media, and publishes the updated library. The player does not need Telegram credentials or a writable disk.
 
 ## Features
 
 - Streams audio from a Telegram channel, with cover art when the posts have it
 - Next track is preloaded, so songs change without a wait
 - Search, sort, favorites (saved in the browser), shuffle, repeat, keyboard shortcuts, lock-screen controls
-- `GET /api/download-all` streams every track as one zip
+- `GET /api/download-all` downloads every track as one zip
 - Responsive: phones, tablets, laptops and big screens, portrait and landscape
-- Visitor limit (default 20 distinct visitors per hour)
-- Branding, default theme and footer links are configured in `.env`
+- Per-instance visitor limit (default 20 distinct visitors per hour)
+- Configurable branding, default theme, and footer links
 
-## Quick start (Docker)
+## Deploy to Vercel
 
-You need a Telegram account (it reads the channel through the normal user API) and Docker.
+1. [Import `TIROK547/ttv-music` into Vercel](https://vercel.com/new). Use the repository root and the **FastAPI** framework preset with the default build settings.
+2. Create a **Public** [Vercel Blob store](https://vercel.com/docs/vercel-blob/public-storage) dedicated to this app. Get a read-write token from the store or by connecting the store with **Add a read-write token env var to this connection** selected. The published audio, covers, zip, and index are accessible to anyone with their Blob URLs.
+3. Get your Telegram `api_id` and `api_hash` at [my.telegram.org](https://my.telegram.org) under **API development tools**. Generate a session just for this repo, so the original TT Music installation can keep using its own session:
 
-1. **Get API credentials:** at https://my.telegram.org open "API development tools" and create an app. Copy `api_id` and `api_hash`.
-2. **Create a session string** (once, on any machine with Python 3):
    ```bash
-   python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
-   pip install telethon
+   python -m venv .venv && source .venv/bin/activate
+   pip install -r scripts/requirements-sync.txt
    python login.py
    ```
-   Enter your API ID, API hash, phone number and login code. It prints `TG_SESSION=...`.
-3. **Configure:**
-   ```bash
-   cp .env.example .env
-   ```
-   Fill in `API_ID`, `API_HASH`, `TG_SESSION` (paste only the long value after the `=`), and `CHANNEL`.
-4. **Run:**
-   ```bash
-   docker compose up -d --build
-   ```
-   The app listens on `127.0.0.1:8000`. Put a reverse proxy in front of it for HTTPS (below).
 
-The first sync takes a few seconds. With `PREFETCH=1` the server then downloads every track in the background.
+4. In GitHub, open **Settings → Secrets and variables → Actions**. Add these repository **secrets**:
 
-> The session string is a login to your Telegram account. Keep it secret, never commit `.env`, and consider using a separate Telegram account that has joined the channel.
+   | Secret | Value |
+   |---|---|
+   | `API_ID`, `API_HASH` | Telegram API credentials |
+   | `TG_SESSION` | The value printed by `login.py`, without the `TG_SESSION=` prefix |
+   | `BLOB_READ_WRITE_TOKEN` | The token for your public Blob store |
+
+   Then add a repository **variable** named `CHANNEL` with the public channel username (e.g. `tirok_words`). Keep the Telegram session and Blob token in GitHub secrets; only the public index URL is needed by the player.
+
+5. Open [**Actions → Sync Telegram library**](https://github.com/TIROK547/ttv-music/actions/workflows/sync-library.yml), select **Run workflow** on `main`, and wait for it to finish. The first run copies the whole library and builds the zip. Copy the `LIBRARY_URL` value from the **Publish library to Vercel Blob** log.
+6. Add that URL as `LIBRARY_URL` under the Vercel project's **Settings → Environment Variables**, then **redeploy**. Open the deployment and play a track.
+
+The job checks for channel changes hourly and can be run manually for an immediate update. New tracks appear without a Vercel redeploy. GitHub may disable scheduled workflows in public repos after 60 days without repo activity; re-enable the workflow from the Actions tab if needed.
+
+Blob storage includes the individual tracks and the zip, so allow roughly twice the library size, plus room for a previous snapshot during an update. The sync removes superseded files under its channel prefix after the older index has had time to leave the caches. Check [Blob usage limits](https://vercel.com/docs/vercel-blob/usage-and-pricing), especially on Hobby.
 
 ## Run locally without Docker
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt python-dotenv
-DATA_DIR=./data PREFETCH=0 uvicorn app:app --reload --env-file .env
+cp .env.example .env
+# Set LIBRARY_URL in .env to the index URL from the sync job.
+uvicorn app:app --reload --env-file .env
 ```
-Open http://127.0.0.1:8000. `PREFETCH=0` downloads a track only when it is first played, which is nicer while testing.
-Do not run the local server and the Docker container at the same time on the same `./data` folder.
+Open http://127.0.0.1:8000. With the same `.env`, `docker compose up -d --build` also serves the player on that address.
 
 ## Configuration
 
-All settings are environment variables (in `.env`).
+Player settings are environment variables in Vercel, or in `.env` for local runs.
 
 | Variable | Default | What it does |
 |---|---|---|
-| `API_ID`, `API_HASH` | required | Telegram API credentials |
-| `TG_SESSION` | required | Telethon session string from `login.py` |
-| `CHANNEL` | `tirok_words` | Public channel username, without `@` |
-| `SITE_NAME` | `TIROK Music` | Page title, header, and boot text. In the terminal theme it becomes a prompt such as `tirok-music:~$`, in cyberpunk `TIROK//MUSIC` |
+| `LIBRARY_URL` | required for playback | Public `index.json` URL printed by the sync job |
+| `SITE_NAME` | `TTV Music` | Page title, header, and boot text. In the terminal theme it becomes `ttv-music:~$`, in cyberpunk `TTV//MUSIC` |
 | `DEFAULT_THEME` | `terminal` | `terminal`, `spotify`, `cyberpunk` or `study`. Visitors can switch, and their choice is remembered |
 | `FOOTER_TEXT` | empty | Text shown in the footer |
 | `FOOTER_LINKS` | empty | Footer links as `Label\|URL`, comma separated. Only `http(s)` links are accepted |
-| `MAX_USERS_PER_HOUR` | `20` | Distinct visitors (by IP) allowed within a rolling hour |
-| `SYNC_SECONDS` | `900` | How often the channel is re-scanned |
-| `PREFETCH` | `1` | `1` downloads all tracks in the background, `0` only when played |
-| `DATA_DIR` | `/data` | Where the index and cached audio live |
+| `MAX_USERS_PER_HOUR` | `20` | Distinct visitors (by IP) allowed per function instance within a rolling hour; use `0` to disable |
 | `SITE_ADDRESS` | `music.tirok.ir` | Domain for the optional Caddy service |
 
 Example footer:
@@ -82,7 +79,9 @@ FOOTER_LINKS=GitHub|https://github.com/TIROK547,Portfolio|https://portfolio.tiro
 
 Which posts show up: audio files in the channel (what Telegram calls "music"). Voice notes and plain documents are not included.
 
-## HTTPS
+## HTTPS when self-hosting
+
+Vercel provides HTTPS for Vercel deployments. The options below apply to Docker deployments on your own host.
 
 ### Option A: self-signed wildcard certificate (works for `*.tirok.ir`)
 
@@ -127,13 +126,12 @@ To change colors or add a theme, edit `static/style.css`. Each theme is a block 
 
 ## Visitor limit
 
-At most `MAX_USERS_PER_HOUR` distinct IPs can use the site within a rolling hour. A visitor keeps their slot while they are active. Anyone new beyond the limit gets a 503 page with a retry time. Notes:
+Each running player instance accepts at most `MAX_USERS_PER_HOUR` distinct IPs within a rolling hour. A visitor keeps their slot while they are active. Anyone new beyond the limit gets a 503 page with a retry time. Notes:
 
-- The list lives in memory, so it resets when the app restarts.
+- The list lives in memory, resets on cold starts, and is independent across Vercel function instances.
 - It counts IPs, so people behind one network (a family, an office) count as one visitor.
 - Background refreshes from an idle open tab do not keep a slot alive.
-- Run a single worker (the default) so the count stays accurate.
-- `/api/download-all` allows at most 2 zips at once and answers 429 beyond that.
+- Direct public Blob downloads do not go through the player limit.
 
 ## API
 
@@ -141,10 +139,10 @@ At most `MAX_USERS_PER_HOUR` distinct IPs can use the site within a rolling hour
 |---|---|
 | `GET /` | The player page |
 | `GET /api/tracks` | Track list (JSON) |
-| `GET /api/stream/{id}` | Audio stream, supports range requests |
-| `GET /api/download/{id}` | Download one track |
-| `GET /api/cover/{id}` | Cover thumbnail, when the post has one |
-| `GET /api/download-all` | Zip of every track |
+| `GET /api/stream/{id}` | Redirect to the audio stream; Blob supports range requests |
+| `GET /api/download/{id}` | Redirect to download one track |
+| `GET /api/cover/{id}` | Redirect to the cover thumbnail, when the post has one |
+| `GET /api/download-all` | Redirect to the prebuilt zip of every track |
 
 ## Keyboard shortcuts
 
@@ -153,24 +151,26 @@ At most `MAX_USERS_PER_HOUR` distinct IPs can use the site within a rolling hour
 ## Project layout
 
 ```
-app.py              FastAPI app, Telegram sync, cache, zip, visitor limit
-login.py            one-time helper that prints TG_SESSION
+app.py              FastAPI player, library cache, media redirects, visitor limit
+library.py          Published library and track metadata
+login.py            One-time helper that prints TG_SESSION
+scripts/sync_library.py  Telegram sync and archive publishing
+.github/workflows/sync-library.yml  Scheduled and manual sync
+vercel.json         FastAPI deployment configuration
 templates/index.html  page template (site name and config are injected by the server)
 static/style.css    all themes and responsive rules
 static/app.js       player, visualizers, themes
 scripts/make-cert.sh  self-signed wildcard certificate
-Caddyfile           optional HTTPS front door (docker compose --profile https)
+Caddyfile.example   optional HTTPS front door (docker compose --profile https)
 Dockerfile, docker-compose.yml, requirements.txt, .env.example
-data/               runtime cache (git-ignored)
 certs/              TLS files (git-ignored)
 ```
 
 ## Troubleshooting
 
-- **`ValueError: Not a valid string`:** `TG_SESSION` is wrong. Run `python login.py` and paste only the long value, on one line, without quotes or the `TG_SESSION=` prefix.
-- **`PermissionError` inside `data/`:** the folder was created by Docker as root. Run `sudo chown -R $USER data` (or delete `data/`) before running locally.
-- **Empty track list:** check the server log for `sync error:`. The channel must be public, the account must be able to read it, and the posts must be audio files.
-- **Telegram can't connect:** Telegram is blocked in some countries. Run `login.py` and the server somewhere that can reach it, or through a proxy.
+- **Invalid or expired `TG_SESSION`:** run `python login.py` again and update the GitHub secret with the value after `TG_SESSION=`.
+- **Library unavailable:** confirm the sync job succeeded, `LIBRARY_URL` is the public index URL from its log, and you redeployed after adding it to Vercel.
+- **Empty track list:** confirm `CHANNEL` points to a public channel the Telegram account can read and that it contains music posts. Voice notes and plain documents are ignored.
 - **503 "hourly listener limit":** raise `MAX_USERS_PER_HOUR`, or wait for the retry time shown.
 - **No visualizer movement on iPhone/iPad:** expected. The animation there is simulated because reading real audio can stop playback when the screen locks.
 

@@ -1,44 +1,37 @@
 import asyncio
+import hashlib
 import html
-import io
 import ipaddress
 import json
-import mimetypes
+import logging
 import os
-import re
 import time
-import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
-                               StreamingResponse)
+import httpx
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from telethon import TelegramClient
-from telethon.sessions import StringSession
-from telethon.tl.types import InputMessagesFilterMusic
 
-API_ID = int(os.environ["API_ID"])
-API_HASH = os.environ["API_HASH"]
-SESSION = os.environ["TG_SESSION"]
-CHANNEL = os.getenv("CHANNEL", "tirok_words").strip().lstrip("@")
-SITE_NAME = os.getenv("SITE_NAME", "TIROK Music").strip() or "TIROK Music"
+from library import Library, PublishedTrack, Track
+
+LIBRARY_URL = os.getenv("LIBRARY_URL", "").strip()
+SITE_NAME = os.getenv("SITE_NAME", "TTV Music").strip() or "TTV Music"
 DEFAULT_THEME = os.getenv("DEFAULT_THEME", "terminal").strip().lower()
 if DEFAULT_THEME not in ("terminal", "spotify", "cyberpunk", "study"):
     DEFAULT_THEME = "terminal"
 FOOTER_TEXT = os.getenv("FOOTER_TEXT", "").strip()
 FOOTER_LINKS = os.getenv("FOOTER_LINKS", "")  # "Label|https://url,Label 2|https://url2"
 BASE = Path(__file__).resolve().parent
-channel_title = ""
-SYNC_SECONDS = int(os.getenv("SYNC_SECONDS", "900"))
-PREFETCH = os.getenv("PREFETCH", "1") == "1"
-MAX_USERS = int(os.getenv("MAX_USERS_PER_HOUR", "20"))
-DATA = Path(os.getenv("DATA_DIR", "/data"))
-AUDIO = DATA / "audio"
-AUDIO.mkdir(parents=True, exist_ok=True)
-
-tg = TelegramClient(StringSession(SESSION), API_ID, API_HASH)
+PAGE = (BASE / "templates" / "index.html").read_text(encoding="utf-8")
+ASSET_VERSION = hashlib.sha256(
+    (BASE / "static" / "style.css").read_bytes()
+    + (BASE / "static" / "app.js").read_bytes()
+).hexdigest()[:12]
+MAX_USERS = max(0, int(os.getenv("MAX_USERS_PER_HOUR", "20")))
+ON_VERCEL = os.getenv("VERCEL") == "1"
+logger = logging.getLogger(__name__)
 
 
 def parse_links(raw: str) -> list[dict]:
@@ -51,92 +44,42 @@ def parse_links(raw: str) -> list[dict]:
     return out
 
 
-tracks: dict[int, dict] = {}
-locks: dict[int, asyncio.Lock] = {}
-sem = asyncio.Semaphore(2)
+class LibraryCache:
+    def __init__(self, client: httpx.AsyncClient):
+        self.client = client
+        self.current: Library | None = None
+        self.refresh_at = 0.0
+        self.expires_at = 0.0
+        self.lock = asyncio.Lock()
 
-
-def safe(s: str) -> str:
-    return re.sub(r'[\\/:*?"<>|]+', "_", s).strip() or "track"
-
-
-def label(t: dict) -> str:
-    return (f'{t["artist"]} - {t["title"]}' if t["artist"] else t["title"]) + t["ext"]
-
-
-async def sync():
-    out = {}
-    async for m in tg.iter_messages(CHANNEL, filter=InputMessagesFilterMusic):
-        f = m.file
-        if not f:
-            continue
-        ext = f.ext or ".mp3"
-        out[m.id] = {
-            "id": m.id,
-            "title": f.title or (Path(f.name).stem if f.name else f"Track {m.id}"),
-            "artist": f.performer or "",
-            "duration": f.duration or 0,
-            "size": f.size or 0,
-            "ext": ext,
-            "date": m.date.isoformat(),
-            "cover": bool(getattr(m.document, "thumbs", None)),
-        }
-    if out:
-        tracks.clear()
-        tracks.update(out)
-        (DATA / "index.json").write_text(json.dumps(list(out.values())))
-
-
-async def ensure(tid: int) -> Path:
-    if tid not in tracks:
-        raise HTTPException(404, "unknown track")
-    p = AUDIO / f"{tid}{tracks[tid]['ext']}"
-    if p.exists():
-        return p
-    async with locks.setdefault(tid, asyncio.Lock()):
-        if p.exists():
-            return p
-        async with sem:
-            m = await tg.get_messages(CHANNEL, ids=tid)
-            if not m or not m.file:
-                raise HTTPException(404, "message gone")
-            tmp = p.with_suffix(".part")
-            await tg.download_media(m, file=str(tmp))
-            tmp.rename(p)
-    return p
-
-
-async def worker():
-    while True:
-        try:
-            await sync()
-            if PREFETCH:
-                for tid in sorted(tracks, reverse=True):
-                    await ensure(tid)
-        except Exception as e:
-            print("sync error:", repr(e))
-        await asyncio.sleep(SYNC_SECONDS)
+    async def get(self) -> Library | None:
+        if not LIBRARY_URL:
+            return None
+        async with self.lock:
+            if time.monotonic() >= self.refresh_at:
+                try:
+                    response = await self.client.get(LIBRARY_URL)
+                    response.raise_for_status()
+                    self.current = Library.model_validate_json(response.content)
+                except (httpx.HTTPError, httpx.InvalidURL, ValueError) as error:
+                    logger.warning(
+                        "Could not refresh the music library: %s", type(error).__name__,
+                    )
+                    self.refresh_at = time.monotonic() + 10
+                else:
+                    now = time.monotonic()
+                    self.refresh_at = now + 60
+                    self.expires_at = now + 600
+            if time.monotonic() >= self.expires_at:
+                return None
+            return self.current
 
 
 @asynccontextmanager
-async def lifespan(_):
-    idx = DATA / "index.json"
-    if idx.exists():
-        for t in json.loads(idx.read_text()):
-            tracks[t["id"]] = t
-    await tg.connect()
-    if not await tg.is_user_authorized():
-        raise RuntimeError("TG_SESSION is invalid or expired")
-    global channel_title
-    try:
-        ent = await tg.get_entity(CHANNEL)
-        channel_title = getattr(ent, "title", "") or ""
-    except Exception as e:
-        print("could not resolve channel:", repr(e))
-    task = asyncio.create_task(worker())
-    yield
-    task.cancel()
-    await tg.disconnect()
+async def lifespan(app: FastAPI):
+    async with httpx.AsyncClient(timeout=5) as client:
+        app.state.library = LibraryCache(client)
+        yield
 
 
 # ---- visitor limit: at most MAX_USERS distinct IPs active within the last hour ----
@@ -145,7 +88,7 @@ seen: dict[str, float] = {}  # ip -> last activity (memory only, never persisted
 
 BUSY_PAGE = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <title>busy</title><body style="background:#0b0905;color:#ffb000;font:16px/1.6 ui-monospace,Menlo,Consolas,monospace;padding:12vh 8vw">
-<p>tirok@words:~$ connect</p><p>error: the server is at its hourly listener limit.</p>
+<p>ttv-music:~$ connect</p><p>error: the server is at its hourly listener limit.</p>
 <p>try again in about {m} minute(s).</p>"""
 
 
@@ -164,13 +107,15 @@ class UserLimit:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http":
+        if scope["type"] != "http" or not MAX_USERS:
             return await self.app(scope, receive, send)
         h = dict(scope["headers"])
-        ip = client_ip(
-            scope["client"][0] if scope.get("client") else "",
-            h.get(b"x-forwarded-for", b"").decode(),
-        )
+        peer = scope["client"][0] if scope.get("client") else ""
+        forwarded = h.get(b"x-vercel-forwarded-for") if ON_VERCEL else None
+        if forwarded:
+            ip = forwarded.decode().split(",")[0].strip()
+        else:
+            ip = client_ip(peer, h.get(b"x-forwarded-for", b"").decode())
         poll = h.get(b"x-poll") == b"1"  # background refreshes don't keep a slot alive
         now = time.time()
         for k in [k for k, v in seen.items() if now - v > WINDOW]:
@@ -197,125 +142,84 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
 app.add_middleware(UserLimit)
 
 
-@app.get("/api/tracks")
-async def list_tracks():
-    return sorted(tracks.values(), key=lambda t: t["id"], reverse=True)
-
-
-@app.get("/api/stream/{tid}")
-async def stream(tid: int):
-    p = await ensure(tid)
-    return FileResponse(p, media_type=mimetypes.guess_type(p.name)[0] or "audio/mpeg")
-
-
-@app.get("/api/download/{tid}")
-async def download(tid: int):
-    p = await ensure(tid)
-    return FileResponse(p, filename=safe(label(tracks[tid])))
-
-
-cover_locks: dict[int, asyncio.Lock] = {}
-
-
-@app.get("/api/cover/{tid}")
-async def cover(tid: int):
-    if tid not in tracks:
-        raise HTTPException(404)
-    p = AUDIO / f"{tid}.jpg"
-    if not p.exists():
-        async with cover_locks.setdefault(tid, asyncio.Lock()):
-            if not p.exists():
-                m = await tg.get_messages(CHANNEL, ids=tid)
-                r = await tg.download_media(m, file=str(p), thumb=-1) if m else None
-                if not r:
-                    raise HTTPException(404)
-    return FileResponse(
-        p, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=604800"}
-    )
-
-
-class Sink(io.RawIOBase):
-    def __init__(self):
-        self.buf, self.pos = bytearray(), 0
-
-    def writable(self):
-        return True
-
-    def write(self, b):
-        self.buf += b
-        self.pos += len(b)
-        return len(b)
-
-    def tell(self):
-        return self.pos
-
-    def drain(self):
-        d = bytes(self.buf)
-        self.buf.clear()
-        return d
-
-
-zip_sem = asyncio.Semaphore(2)
-
-
-@app.get("/api/download-all")
-async def download_all():
-    if zip_sem.locked():
+async def get_library(request: Request) -> Library:
+    library = await request.app.state.library.get()
+    if library is None:
         raise HTTPException(
-            429, "Too many bulk downloads running, try again in a few minutes"
+            503,
+            "The music library is unavailable. Try again later.",
+            headers={"Retry-After": "60", "Cache-Control": "no-store"},
         )
-    items = sorted(tracks.values(), key=lambda t: t["id"])
+    return library
 
-    async def gen():
-        async with zip_sem:
-            sink = Sink()
-            zf = zipfile.ZipFile(sink, "w", zipfile.ZIP_STORED)
-            used = set()
-            for t in items:
-                try:
-                    p = await ensure(t["id"])
-                except Exception:
-                    continue
-                name = safe(label(t))
-                if name in used:
-                    name = f'{t["id"]}_{name}'
-                used.add(name)
-                zi = zipfile.ZipInfo(name)
-                zi.compress_type = zipfile.ZIP_STORED
-                with zf.open(zi, "w", force_zip64=True) as e, open(p, "rb") as f:
-                    while chunk := f.read(1 << 20):
-                        e.write(chunk)
-                        if d := sink.drain():
-                            yield d
-                yield sink.drain()
-            zf.close()
-            yield sink.drain()
 
-    return StreamingResponse(
-        gen(),
-        media_type="application/zip",
-        headers={"Content-Disposition": 'attachment; filename="tirok_words.zip"'},
-    )
+async def get_track(request: Request, tid: int) -> PublishedTrack:
+    library = await get_library(request)
+    track = library.tracks.get(tid)
+    if track is None:
+        raise HTTPException(404, "unknown track")
+    return track
+
+
+@app.get("/api/tracks", response_model=list[Track])
+async def list_tracks(request: Request, response: Response):
+    library = await get_library(request)
+    response.headers["Cache-Control"] = "no-store"
+    return sorted(library.tracks.values(), key=lambda track: track.id, reverse=True)
+
+
+def blob_redirect(url: str, download: bool = False) -> RedirectResponse:
+    if download:
+        url += "?download=1"
+    # A temporary redirect preserves the browser's Range header for playback.
+    return RedirectResponse(url, headers={"Cache-Control": "no-store"})
+
+
+@app.head("/api/stream/{tid}", include_in_schema=False)
+@app.get("/api/stream/{tid}")
+async def stream(request: Request, tid: int):
+    track = await get_track(request, tid)
+    return blob_redirect(str(track.audio_url))
+
+
+@app.head("/api/download/{tid}", include_in_schema=False)
+@app.get("/api/download/{tid}")
+async def download(request: Request, tid: int):
+    track = await get_track(request, tid)
+    return blob_redirect(str(track.audio_url), download=True)
+
+
+@app.head("/api/cover/{tid}", include_in_schema=False)
+@app.get("/api/cover/{tid}")
+async def cover(request: Request, tid: int):
+    track = await get_track(request, tid)
+    if track.cover_url is None:
+        raise HTTPException(404, "no cover for this track")
+    return blob_redirect(str(track.cover_url))
+
+
+@app.head("/api/download-all", include_in_schema=False)
+@app.get("/api/download-all")
+async def download_all(request: Request):
+    library = await get_library(request)
+    return blob_redirect(str(library.archive_url), download=True)
 
 
 @app.get("/", include_in_schema=False)
-async def index():
+async def index(request: Request):
+    library = await request.app.state.library.get()
     cfg = {
         "name": SITE_NAME,
-        "channel": CHANNEL,
-        "channelTitle": channel_title,
+        "channel": library.channel if library else "",
+        "channelTitle": library.channel_title if library else "",
         "theme": DEFAULT_THEME,
         "footerText": FOOTER_TEXT,
         "footerLinks": parse_links(FOOTER_LINKS),
     }
-    ver = int(
-        max((BASE / "static" / f).stat().st_mtime for f in ("style.css", "app.js"))
-    )
-    page = (BASE / "templates" / "index.html").read_text(encoding="utf-8")
     page = (
-        page.replace("{{SITE_NAME}}", html.escape(SITE_NAME))
+        PAGE.replace("{{SITE_NAME}}", html.escape(SITE_NAME))
         .replace("{{THEME}}", DEFAULT_THEME)
-        .replace("{{V}}", str(ver))
+        .replace("{{V}}", ASSET_VERSION)
         .replace("{{CONFIG}}", json.dumps(cfg).replace("<", "\\u003c"))
     )
     return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
