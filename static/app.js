@@ -400,8 +400,9 @@ function render() {
       available.length ? "No tracks match." : "No tracks in the selected channels yet."),
     unavailable.length ? `Unavailable: ${unavailable.map((id) => "@" + id).join(", ")}` : "",
   ].filter(Boolean).join(" ");
-  $("#stats").textContent = lastTrackList === undefined && !loadError ? "Loading library…" :
-    `${available.length} ${available.length === 1 ? "track" : "tracks"} · ${enabled.size} ${enabled.size === 1 ? "channel" : "channels"}`;
+  $("#stats").textContent = lastTrackList === undefined
+    ? (loadError ? "Library unavailable" : "Loading library…")
+    : `${available.length} ${available.length === 1 ? "track" : "tracks"} · ${enabled.size} ${enabled.size === 1 ? "channel" : "channels"}`;
   $("#retry").hidden = !loadError && !unavailable.length;
   renderNext();
 }
