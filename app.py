@@ -42,7 +42,9 @@ def configured_libraries() -> tuple[dict[str | None, str], str]:
 
 
 LIBRARY_URLS, LEGACY_CHANNEL = configured_libraries()
-SITE_NAME = os.getenv("SITE_NAME", "TTV Music").strip() or "TTV Music"
+SITE_NAME = os.getenv("SITE_NAME", "").strip()
+if not SITE_NAME or SITE_NAME.casefold() == "tirok music":
+    SITE_NAME = "TTV Music"
 DEFAULT_THEME = os.getenv("DEFAULT_THEME", "terminal").strip().lower()
 if DEFAULT_THEME not in ("terminal", "spotify", "cyberpunk", "study"):
     DEFAULT_THEME = "terminal"
