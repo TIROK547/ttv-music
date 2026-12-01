@@ -1037,9 +1037,9 @@ function showChannelOptions() {
 function updateChannelLinks() {
   const active = activeChannels();
   $("#channel-rail").innerHTML = active.map((id) => `<li>${channelLink(id, true)}</li>`).join("");
-  $("#archives").hidden = !active.length;
+  $("#archive-empty").hidden = !!active.length;
   $("#archive-links").innerHTML = active.map((id) =>
-    `<li><a href="/api/download-all?channel=${encodeURIComponent(id)}" download>@${esc(id)} ZIP</a></li>`
+    `<li><a class="btn" href="/api/download-all?channel=${encodeURIComponent(id)}" download><span>${ic("dl")}</span>@${esc(id)} ZIP</a></li>`
   ).join("");
 }
 

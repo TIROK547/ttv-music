@@ -12,7 +12,7 @@ It keeps the searchable library, four player themes, and a ZIP download for each
 - Next track is preloaded, so songs change without a wait
 - Search, sort, favorites (saved in the browser), shuffle, repeat, keyboard shortcuts, lock-screen controls
 - Share a track with a direct link or a downloadable QR code
-- Download individual tracks or a ZIP for each selected channel
+- Download individual tracks from the library or channel ZIPs from Settings
 - Responsive: phones, tablets, laptops and big screens, portrait and landscape
 - Listening profile with session history, top tracks and daily playback time
 - Per-instance visitor limit (default 20 distinct visitors per hour)

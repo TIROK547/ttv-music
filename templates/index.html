@@ -52,10 +52,6 @@
                 <h1 id="library-title" tabindex="-1">Music library</h1>
                 <p id="stats">Loading library…</p>
               </div>
-              <details id="archives" hidden>
-                <summary class="btn"><span data-ic="dl"></span>Download channels</summary>
-                <ul id="archive-links" aria-label="Channel archives"></ul>
-              </details>
             </header>
             <div class="library-tools">
               <label class="search"><span data-ic="search"></span>
@@ -140,6 +136,11 @@
             <p id="channel-hint">Choose one or more channels to show in your library.</p>
             <div id="channel-options" role="group" aria-labelledby="channels-title" aria-describedby="channel-hint"></div>
             <p id="channel-note" role="status"></p>
+          </section>
+          <section class="settings-section" aria-labelledby="archive-title">
+            <h2 id="archive-title">Channel downloads</h2>
+            <ul id="archive-links" aria-labelledby="archive-title"></ul>
+            <p id="archive-empty" hidden>No channels are available to download.</p>
           </section>
           <section class="settings-section" aria-labelledby="request-title">
             <h2 id="request-title">Request a channel</h2>
