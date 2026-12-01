@@ -6,7 +6,9 @@
     <meta name="description" content="{{SITE_NAME}}: music from Telegram channels">
     <meta name="theme-color" content="#15130f">
     <title>{{SITE_NAME}}</title>
+    <link rel="icon" type="image/png" href="/static/icon.png">
     <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
+    <link rel="apple-touch-icon" href="/static/icon.png">
     <link rel="stylesheet" href="/static/style.css?v={{V}}">
     <script>
       window.__CFG={{CONFIG}};
@@ -23,7 +25,7 @@
     <canvas id="bg" aria-hidden="true"></canvas>
     <div class="shell">
       <aside class="sidebar" aria-label="Sidebar">
-        <a class="brand" href="#library"><span data-ic="note"></span><span class="brand-name">{{SITE_NAME}}</span></a>
+        <a class="brand" href="#library"><img class="brand-icon" src="/static/icon.svg" width="46" height="46" alt=""><span class="brand-name">{{SITE_NAME}}</span></a>
         <nav class="navigation" aria-label="Main">
           <a href="#library" aria-current="page"><span data-ic="library"></span>Library</a>
           <a href="#profile"><span data-ic="profile"></span>Profile</a>

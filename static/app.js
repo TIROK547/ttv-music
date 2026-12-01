@@ -825,18 +825,57 @@ const nowPanel = $(".now-panel");
 const panelHome = nowPanel.parentElement;
 const playerDock = $("#deck");
 const dockExpand = $("#dock-expand");
-let fullPlayerOpener;
+const playerMotionPreference = matchMedia("(prefers-reduced-motion: reduce)");
+const fullPlayerClip = "inset(0% 0% 0% 0% round 0px)";
+let fullPlayerOpener, playerOrigin, playerAnimation = null, playerClosing = false;
+
+function playerClipFrom(opener) {
+  const { top, right, bottom, left } = opener.getBoundingClientRect();
+  const inset = (distance, size) => Math.min(100, Math.max(0, distance * 100 / size)) + "%";
+  return `inset(${inset(top, innerHeight)} ${inset(innerWidth - right, innerWidth)}
+    ${inset(innerHeight - bottom, innerHeight)} ${inset(left, innerWidth)} round 12px)`;
+}
 
 function openFullPlayer(opener) {
   if (fullPlayer.open) return;
   fullPlayerOpener = opener;
+  playerOrigin = playerClipFrom(playerDock.contains(opener) ? playerDock : opener);
   $(".full-player-content").append(nowPanel, playerDock, $("#toast"));
   fullPlayer.showModal();
   fullPlayer.scrollTop = 0;
+  if (!playerMotionPreference.matches) {
+    playerAnimation = fullPlayer.animate(
+      { clipPath: [playerOrigin, fullPlayerClip] },
+      { duration: 280, easing: "cubic-bezier(.2, .75, .3, 1)" },
+    );
+  }
 }
+
+function minimizeFullPlayer(event) {
+  event.preventDefault();
+  if (playerClosing) return;
+  if (playerMotionPreference.matches) {
+    fullPlayer.close();
+    return;
+  }
+  playerClosing = true;
+  const clip = getComputedStyle(fullPlayer).clipPath;
+  playerAnimation?.cancel();
+  playerAnimation = fullPlayer.animate(
+    { clipPath: [clip === "none" ? fullPlayerClip : clip, playerOrigin] },
+    { duration: 210, easing: "ease-in", fill: "forwards" },
+  );
+  playerAnimation.onfinish = () => fullPlayer.close();
+}
+
+fullPlayer.addEventListener("cancel", minimizeFullPlayer);
+fullPlayer.querySelector("form").addEventListener("submit", minimizeFullPlayer);
 
 fullPlayer.addEventListener("close", () => {
   if (fullPlayer.open) return;
+  playerAnimation?.cancel();
+  playerAnimation = null;
+  playerClosing = false;
   panelHome.append(nowPanel);
   fullPlayer.before(playerDock);
   document.body.append($("#toast"));

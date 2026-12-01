@@ -103,15 +103,10 @@ svg { display: block; width: 1.25em; height: 1.25em; }
   font: 700 clamp(16px, 1.7vw, 26px)/1.15 var(--head);
   letter-spacing: -.035em;
 }
-.brand > [data-ic] {
+.brand-icon {
   flex: none;
-  display: grid;
-  place-items: center;
   width: 46px;
   height: 46px;
-  border-radius: var(--radius);
-  background: var(--a);
-  color: var(--on-a);
 }
 .navigation { display: grid; gap: 4px; }
 .navigation a {
@@ -373,7 +368,7 @@ input[type="range"] { margin: 0; min-width: 0; min-height: 24px; accent-color: v
     overflow: visible;
   }
   .brand { font-size: .9rem; gap: 5px; min-width: 0; }
-  .brand > [data-ic] { width: 28px; height: 28px; }
+  .brand-icon { width: 28px; height: 28px; }
   .brand-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .navigation { display: flex; flex: none; gap: 2px; }
   .navigation a { min-height: 44px; padding: 0 6px; font-size: .82rem; }
@@ -704,7 +699,7 @@ input[type="range"] { margin: 0; min-width: 0; min-height: 24px; accent-color: v
   font: 500 2rem/1.1 Georgia, serif;
   letter-spacing: -.035em;
 }
-[data-theme="study"] .brand > [data-ic] { display: none; }
+[data-theme="study"] .brand-icon { width: 28px; height: 28px; }
 [data-theme="study"] .navigation a {
   min-height: 36px;
   border-radius: 0;
@@ -1039,7 +1034,6 @@ html:has(#full-player[open]) { overflow: hidden; }
   letter-spacing: -.06em;
   text-shadow: 2px 2px #763006;
 }
-[data-theme="arcade"] .brand > [data-ic] { border-radius: 4px; text-shadow: none; }
 [data-theme="arcade"] .navigation {
   display: flex;
   padding: 3px;
@@ -1155,10 +1149,9 @@ html:has(#full-player[open]) { overflow: hidden; }
   html, .sidebar, .dock, #full-player {
     transition: background-color 180ms ease, color 180ms ease, border-color 180ms ease;
   }
-  main > [id^="page-"]:not([hidden]), dialog[open] {
+  main > [id^="page-"]:not([hidden]), dialog[open]:not(#full-player) {
     animation: surface-enter 180ms cubic-bezier(.2, .75, .3, 1) both;
   }
-  #full-player[open] { animation-duration: 220ms; }
   #toast {
     opacity: 0;
     translate: 0 6px;
