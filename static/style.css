@@ -195,7 +195,7 @@ h2 { font: 690 1.4rem/1.2 var(--head); letter-spacing: -.025em; }
 .search:focus-within { outline: 2px solid var(--a); outline-offset: 1px; }
 .search input { width: 100%; min-width: 0; padding: 0; border: 0; outline: 0; color: var(--tx); background: transparent; }
 .search input::placeholder { color: var(--dim); opacity: 1; }
-.track-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) 4ch repeat(3, 38px); gap: 9px; align-items: center; }
+.track-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) 4ch repeat(2, 38px); gap: 9px; align-items: center; }
 .track-head { min-height: 38px; color: var(--dim); font-size: .74rem; letter-spacing: .055em; text-transform: uppercase; }
 .track-head > :first-child { padding-left: 9px; }
 #list > li { min-height: 59px; border-top: 1px solid var(--line); }
@@ -346,7 +346,7 @@ input[type="range"] { margin: 0; min-width: 0; min-height: 24px; accent-color: v
 #toast.show { visibility: visible; }
 
 @media (max-width: 1170px) {
-  .track-grid { grid-template-columns: minmax(0, 1fr) minmax(90px, .7fr) 4ch repeat(3, 34px); gap: 5px; }
+  .track-grid { grid-template-columns: minmax(0, 1fr) minmax(90px, .7fr) 4ch repeat(2, 34px); gap: 5px; }
   .mini { min-width: 34px; }
   .ex { gap: 1px; }
   .ex .ib { min-width: 32px; }
@@ -393,7 +393,7 @@ input[type="range"] { margin: 0; min-width: 0; min-height: 24px; accent-color: v
   .page-head { align-items: start; flex-direction: column; gap: 10px; margin-bottom: 16px; }
   .library-tools { grid-template-columns: minmax(0, 1fr) auto; }
   .search { grid-column: 1 / -1; }
-  .track-grid { grid-template-columns: minmax(0, 1fr) minmax(0, .66fr) 4ch repeat(3, 31px); gap: 3px; }
+  .track-grid { grid-template-columns: minmax(0, 1fr) minmax(0, .66fr) 4ch repeat(2, 31px); gap: 3px; }
   .mini { min-width: 31px; }
   .track-play { gap: 5px; padding-left: 2px; font-size: .83rem; }
   .track-source { font-size: .77rem; }
@@ -578,7 +578,7 @@ input[type="range"] { margin: 0; min-width: 0; min-height: 24px; accent-color: v
 [data-theme="spotify"] #list > li {
   --tile-hue: 154;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) repeat(3, 32px);
+  grid-template-columns: minmax(0, 1fr) repeat(2, 32px);
   gap: 0;
   align-items: center;
   padding: 8px;
@@ -768,7 +768,7 @@ input[type="range"] { margin: 0; min-width: 0; min-height: 24px; accent-color: v
 }
 @media (max-width: 440px) {
   [data-theme="spotify"] .tile-play { width: 30px; height: 30px; }
-  [data-theme="spotify"] #list > li { padding: 6px; grid-template-columns: minmax(0, 1fr) repeat(3, 27px); }
+  [data-theme="spotify"] #list > li { padding: 6px; grid-template-columns: minmax(0, 1fr) repeat(2, 27px); }
   [data-theme="spotify"] .mini { min-width: 27px; }
 }
 
@@ -944,3 +944,56 @@ html:has(#full-player[open]) { overflow: hidden; }
   #full-player .now-details { grid-area: 1 / 2; }
   #full-player .now-heading { grid-area: 1 / 3; align-self: center; }
 }
+
+#track-menu {
+  position: fixed;
+  inset: auto;
+  width: min(212px, calc(100vw - 16px));
+  margin: 0;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--tx);
+  box-shadow: 0 6px 24px #0005;
+}
+#track-menu::backdrop { background: transparent; }
+.track-menu-title {
+  color: var(--dim);
+  padding: 6px 9px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: .83rem;
+}
+#track-menu button, #track-menu a {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 44px;
+  border: 0;
+  border-radius: 5px;
+  padding: 0 9px;
+  color: inherit;
+  background: transparent;
+  text-align: start;
+  text-decoration: none;
+}
+#track-menu button:hover, #track-menu a:hover { background: var(--selected); }
+#track-menu :focus-visible { outline-offset: -2px; }
+
+.playback-setting { padding-top: 9px; }
+.playback-setting + .playback-setting { border-top: 1px solid var(--line); margin-top: 12px; }
+.playback-setting label { display: block; font-weight: 650; margin-bottom: 7px; }
+.setting-controls { display: flex; flex-wrap: wrap; gap: 7px; }
+.playback-setting p { margin: 7px 0 0; font-size: .86rem; }
+#sleep-remaining { display: block; color: var(--a); font-variant-numeric: tabular-nums; }
+.crossfade-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 8ch;
+  align-items: center;
+  gap: 9px;
+  max-width: 380px;
+}
+#crossfade-value { color: var(--dim); font-variant-numeric: tabular-nums; }

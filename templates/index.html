@@ -44,7 +44,7 @@
               <div><h2 id="shared-label">Shared track</h2><strong id="shared-title"></strong><p id="shared-details" role="status"></p></div>
               <div class="shared-actions" hidden>
                 <button type="button" class="btn" id="shared-play"><span data-ic="play"></span>Play track</button>
-                <button type="button" class="ib" id="shared-share" aria-label="Share this track"><span data-ic="share"></span></button>
+                <button type="button" class="ib" id="shared-menu" aria-label="More actions for shared track" aria-haspopup="dialog" aria-controls="track-menu"><span data-ic="more"></span></button>
               </div>
             </section>
             <header class="page-head">
@@ -76,7 +76,6 @@
           <section class="now-panel" aria-labelledby="now-title">
             <div class="now-heading">
               <h2 id="now-title">Now playing</h2>
-              <button type="button" class="ib" id="now-share" aria-label="Share current track" hidden><span data-ic="share"></span></button>
             </div>
             <div class="stage">
               <div id="cframe"><span data-ic="note"></span>
@@ -132,6 +131,36 @@
               <button data-th="spotify" aria-pressed="false"><i></i>Spotify</button>
               <button data-th="cyberpunk" aria-pressed="false"><i></i>Cyberpunk</button>
               <button data-th="study" aria-pressed="false"><i></i>Study</button>
+            </div>
+          </section>
+          <section class="settings-section" aria-labelledby="playback-title">
+            <h2 id="playback-title">Playback</h2>
+            <div class="playback-setting">
+              <label for="sleep-length">Sleep timer</label>
+              <div class="setting-controls">
+                <select id="sleep-length">
+                  <option value="5">5 minutes</option>
+                  <option value="10">10 minutes</option>
+                  <option value="15">15 minutes</option>
+                  <option value="30" selected>30 minutes</option>
+                  <option value="45">45 minutes</option>
+                  <option value="60">60 minutes</option>
+                  <option value="90">90 minutes</option>
+                  <option value="120">120 minutes</option>
+                </select>
+                <button type="button" class="btn" id="sleep-start">Start timer</button>
+                <button type="button" class="btn" id="sleep-cancel" hidden>Cancel timer</button>
+              </div>
+              <p id="sleep-status" role="status">Playback pauses when the timer ends.</p>
+              <output id="sleep-remaining" aria-live="off" hidden></output>
+            </div>
+            <div class="playback-setting">
+              <label for="crossfade">Crossfade</label>
+              <div class="crossfade-controls">
+                <input type="range" id="crossfade" min="0" max="15" step="1" value="0">
+                <output id="crossfade-value" for="crossfade">Off</output>
+              </div>
+              <p id="crossfade-note" hidden>Crossfade is unavailable in this browser.</p>
             </div>
           </section>
           <section class="settings-section" aria-labelledby="channels-title">
@@ -206,6 +235,12 @@
         <dt><kbd>V</kbd> <kbd>T</kbd></dt><dd>Change visualizer or theme</dd>
         <dt><kbd>/</kbd></dt><dd>Search the library</dd>
       </dl>
+    </dialog>
+    <dialog id="track-menu" aria-label="Track actions">
+      <p class="track-menu-title" id="track-menu-title" dir="auto"></p>
+      <button type="button" id="queue-next" autofocus><span data-ic="next"></span><span id="queue-next-label">Play next</span></button>
+      <a id="track-download" download><span data-ic="dl"></span>Download</a>
+      <button type="button" id="track-share"><span data-ic="share"></span>Share</button>
     </dialog>
     <dialog id="share-dialog" aria-labelledby="share-title">
       <div class="dialog-head"><h2 id="share-title">Share track</h2>

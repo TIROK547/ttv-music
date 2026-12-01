@@ -60,6 +60,7 @@ const IC = {
   viz: ["M5 20V10M10 20V4M15 20v-8M20 20V8"],
   expand: ["M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"],
   minimize: ["m5 9 7 7 7-7"],
+  more: ["M5 12h.01M12 12h.01M19 12h.01"],
   share: ["M16 5a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0m0 14a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M3 12a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0m5-1 8-5m-8 7 8 5"],
   dl: ["M12 3v12m0 0-4-4m4 4 4-4M4 21h16"],
   vol: ["M4 9v6h4l5 4V5L8 9H4zM16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"],
@@ -82,6 +83,7 @@ let au = A[0],
   ai = 0,
   pre = null,
   nextPick = null,
+  queuedNext = null,
   unlocked = false;
 const SILENT =
   "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA=";
@@ -89,6 +91,7 @@ const S = {
   vol: LS.get("vol", 1),
   shuf: LS.get("shuf", false),
   rep: LS.get("rep", false),
+  crossfade: Math.min(15, Math.max(0, Number(LS.get("crossfade", 0)) || 0)),
   theme: LS.get("theme", CFG.theme),
   viz: 0,
   sort: LS.get("sort", "new"),
@@ -240,17 +243,24 @@ const coverSrc = (t) => t.cover ? coverUrl(t) : genArt(t);
 
 /* ---------- audio graph ---------- */
 let ctx, an, fd, td;
+const gains = new Map();
 const IOS =
   /iP(hone|ad|od)/.test(navigator.userAgent) ||
   (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const AudioGraph = window.AudioContext || window.webkitAudioContext;
+const canCrossfade = !IOS && !!AudioGraph;
 function initAudio() {
-  if (ctx || IOS) return;
+  if (ctx || !canCrossfade) return;
   try {
-    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    ctx = new AudioGraph();
     an = ctx.createAnalyser();
     an.fftSize = 1024;
     an.smoothingTimeConstant = 0.8;
-    A.forEach((a) => ctx.createMediaElementSource(a).connect(an));
+    for (const a of A) {
+      const gain = ctx.createGain();
+      ctx.createMediaElementSource(a).connect(gain).connect(an);
+      gains.set(a, gain.gain);
+    }
     an.connect(ctx.destination);
     fd = new Uint8Array(an.frequencyBinCount);
     td = new Uint8Array(an.fftSize);
@@ -271,43 +281,112 @@ function unlock() {
     .then(() => o.pause())
     .catch(() => {});
 }
-function play(id, fromHist) {
-  const t = byId(id);
-  if (!t) return;
-  stopListening(au);
+function releaseAudio(audio) {
+  audio.pause();
+  audio.removeAttribute("src");
+  audio.load();
+}
+
+function selectPlayingTrack(track, fromHist) {
+  const { id } = track;
   playCounted = false;
+  fadeFailed = false;
+  if (!fromHist && cur !== null && cur !== id) hist.push(cur);
+  cur = id;
+  if (queuedNext === id) queuedNext = null;
+  nextPick = null;
+  LS.set("last", id);
+  $("#cu").textContent = "0:00";
+  $("#seek").value = 0;
+  deck(track);
+}
+
+function play(id, fromHist) {
+  const track = byId(id);
+  if (!track) return;
+  finishFade();
+  stopListening(au);
   initAudio();
   unlock();
   if (ctx && ctx.state === "suspended") ctx.resume();
-  if (!fromHist && cur !== null && cur !== id) hist.push(cur);
-  cur = id;
-  nextPick = null;
-  LS.set("last", id);
-  const o = A[1 - ai];
-  if (pre && pre.id === id && o.src && !o.error) {
-    // the next track is already buffered in the idle element: switch to it
+  const standby = A[1 - ai];
+  if (pre?.id === id && standby.src && !standby.error) {
     const old = au;
-    au = o;
+    au = standby;
     ai = 1 - ai;
-    pre = null;
-    old.pause();
-    old.removeAttribute("src");
-    old.load();
+    releaseAudio(old);
     au.currentTime = 0;
-    au.play().catch(() => {});
   } else {
-    pre = null;
     au.src = mediaUrl("stream", id);
-    au.play().catch(() => {});
   }
-  $("#cu").textContent = "0:00";
-  $("#seek").value = 0;
-  deck(t);
+  pre = null;
+  selectPlayingTrack(track, fromHist);
+  au.play().catch(() => {});
+}
+
+let fade = null, fadeFailed = false;
+function finishFade() {
+  if (!fade) return;
+  const standby = fade.outgoing === au ? fade.incoming : fade.outgoing;
+  clearTimeout(fade.cleanup);
+  fade = null;
+  pre = null;
+  releaseAudio(standby);
+  for (const gain of gains.values()) {
+    gain.cancelScheduledValues(ctx.currentTime);
+    gain.setValueAtTime(1, ctx.currentTime);
+  }
+}
+
+async function startCrossfade(outgoing) {
+  if (!S.crossfade || !ctx || ctx.state !== "running" || fade || fadeFailed ||
+      (S.rep && !queuedNext) || outgoing.paused || outgoing.seeking || outgoing.ended ||
+      !Number.isFinite(outgoing.duration)) return;
+
+  const remaining = () => (outgoing.duration - outgoing.currentTime) / outgoing.playbackRate;
+  if (remaining() > S.crossfade || remaining() < .15) return;
+  const id = pickNext();
+  const incoming = A[1 - ai];
+  if (!id || id === cur || pre?.id !== id || incoming.readyState < HTMLMediaElement.HAVE_FUTURE_DATA ||
+      !Number.isFinite(incoming.duration)) return;
+
+  const transition = fade = { outgoing, incoming, cleanup: 0 };
+  const incomingGain = gains.get(incoming);
+  incomingGain.setValueAtTime(0, ctx.currentTime);
+  try {
+    await incoming.play();
+  } catch {
+    if (fade === transition) {
+      fadeFailed = true;
+      finishFade();
+    }
+    return;
+  }
+  if (fade !== transition) return;
+  const seconds = Math.min(S.crossfade, remaining(), incoming.duration / incoming.playbackRate / 2);
+  if (seconds < .15 || outgoing.paused || pickNext() !== id) {
+    finishFade();
+    return;
+  }
+
+  stopListening(outgoing);
+  au = incoming;
+  ai = 1 - ai;
+  pre = null;
+  selectPlayingTrack(byId(id));
+  startSample(incoming);
+  $("#pp").classList.remove("buf");
+  const now = ctx.currentTime;
+  const outgoingGain = gains.get(outgoing);
+  outgoingGain.setValueAtTime(1, now);
+  outgoingGain.linearRampToValueAtTime(0, now + seconds);
+  incomingGain.setValueAtTime(0, now);
+  incomingGain.linearRampToValueAtTime(1, now + seconds);
+  transition.cleanup = setTimeout(finishFade, seconds * 1000);
 }
 function deck(t) {
   currentTrack = t;
   document.body.classList.toggle("shared-is-current", t.id === sharedKey);
-  $("#now-share").hidden = false;
   const artist = t.artist || "Unknown artist";
   document.body.classList.add("has-track");
   $("#ttl").textContent = $("#dock-title").textContent = t.title;
@@ -348,8 +427,8 @@ function deck(t) {
 }
 
 function renderNext() {
-  const next = cur === null ? null : byId(pickNext());
-  $("#up-next").hidden = !next || next.id === cur;
+  const next = queuedNext || (cur !== null && !S.rep) ? byId(pickNext()) : null;
+  $("#up-next").hidden = !next || (next.id === cur && queuedNext !== next.id);
   $("#nxt").innerHTML = !$("#up-next").hidden
     ? `<div class="next-track">${thumbnail(next)}<div>
         <strong dir="auto">${esc(next.title)}</strong><small dir="auto">${esc(next.artist || "Unknown artist")}</small>
@@ -364,6 +443,7 @@ function nextId(d) {
   return V[(i + d + V.length) % V.length].id;
 }
 function step(d) {
+  if (d > 0) return play(pickNext());
   if (!V.length) return;
   if (d < 0) {
     if (au.currentTime > 3) {
@@ -373,13 +453,11 @@ function step(d) {
     const h = hist.pop();
     if (h !== undefined && byId(h)) return play(h, true);
   }
-  if (d > 0) {
-    const n = pickNext();
-    if (n != null) return play(n);
-  }
   play(nextId(d));
 }
 function pickNext() {
+  if (queuedNext !== null && byId(queuedNext)) return queuedNext;
+  queuedNext = null;
   // the next track is decided early so it can be preloaded (and shown as "Up next")
   if (nextPick !== null && nextPick !== cur && V.some((t) => t.id === nextPick))
     return nextPick;
@@ -395,7 +473,7 @@ function pickNext() {
   return nextPick;
 }
 function preload() {
-  if (navigator.connection && navigator.connection.saveData) return;
+  if (fade || navigator.connection?.saveData) return;
   const id = pickNext();
   if (id == null || id === cur || (pre && pre.id === id)) return;
   const o = A[1 - ai];
@@ -407,6 +485,7 @@ function preload() {
 function toggle() {
   if (!au.src || au.error) {
     if (cur !== null && byId(cur)) play(cur);
+    else if (queuedNext !== null && byId(queuedNext)) play(queuedNext);
     else if (V.length) play(V[0].id);
     return;
   }
@@ -449,8 +528,7 @@ function render() {
       <span class="track-source"><span dir="auto">${esc(t.artist || "Unknown artist")}</span><span>@${esc(t.channel)}</span></span>
       <span class="track-time">${durationLabel(durationOf(t))}</span>
       <button class="mini" data-f aria-label="Favorite" aria-pressed="${favorite}">${ic("heart", favorite)}</button>
-      <button class="mini" data-share aria-label="Share ${esc(t.title)}">${ic("share")}</button>
-      <a class="mini" href="${mediaUrl("download", t.id)}" download aria-label="Download ${esc(t.title)}">${ic("dl")}</a>
+      <button type="button" class="mini" data-menu aria-label="More actions for ${esc(t.title)}" aria-haspopup="dialog" aria-controls="track-menu">${ic("more")}</button>
     </li>`;
   }).join("");
   const unavailable = [...enabled].filter((id) => missingChannels.includes(id));
@@ -471,7 +549,7 @@ $("#list").onclick = (event) => {
   if (!action) return;
   const { id } = action.closest("li").dataset;
   if (action.hasAttribute("data-f")) toggleFav(id);
-  else if (action.hasAttribute("data-share")) openShare(byId(id));
+  else if (action.hasAttribute("data-menu")) openTrackMenu(byId(id), action);
   else if (isActiveTrack(id)) openFullPlayer(action);
   else play(id);
 };
@@ -528,6 +606,7 @@ $("#rep").onclick = () => {
   S.rep = !S.rep;
   setToggle("#rep", "rep");
   toast("Repeat " + (S.rep ? "on" : "off"));
+  renderNext();
 };
 $("#fav").onclick = () => {
   if (cur !== null) toggleFav(cur);
@@ -580,6 +659,8 @@ A.forEach((a) => {
     $("#pp").setAttribute("aria-label", "Pause");
   });
   a.onpause = g(() => {
+    if (!a.paused) return;
+    finishFade();
     stopListening(a);
     document.body.classList.remove("playing");
     $("#pp").innerHTML = ic("play");
@@ -594,7 +675,10 @@ A.forEach((a) => {
     startSample(a);
     a.oncanplay();
   });
-  a.onseeking = g(() => { sample = null; });
+  a.onseeking = g(() => {
+    finishFade();
+    sample = null;
+  });
   a.onseeked = g(() => {
     if (!a.paused && a.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) startSample(a);
   });
@@ -613,27 +697,31 @@ A.forEach((a) => {
   });
   a.onloadedmetadata = a.ondurationchange = updateDuration;
   a.onerror = g(() => {
+    finishFade();
     const rowAction = $("#list .cur .track-play");
     if (rowAction && currentTrack) rowAction.ariaLabel = trackActionLabel(currentTrack);
     $("#pp").classList.remove("buf");
     toast("Could not load this track");
   });
   a.onended = g(() => {
+    if (refreshSleepTimer()) return;
     stopListening(a);
-    if (S.rep) {
+    if (S.rep && !queuedNext) {
       playCounted = false;
       a.currentTime = 0;
       a.play().catch(() => {});
     } else step(1);
   });
   a.ontimeupdate = g(() => {
+    if (refreshSleepTimer()) return;
     recordListening(a);
     if (!drag) {
       const v = Number.isFinite(a.duration) && a.duration > 0 ? (a.currentTime / a.duration) * 1000 : 0;
       $("#seek").value = v;
     }
     $("#cu").textContent = fmt(a.currentTime);
-    if (a.currentTime > 3 && !(pre && pre.id === nextPick)) preload();
+    if (!a.paused && (queuedNext || a.currentTime > 3 || (canCrossfade && S.crossfade))) preload();
+    startCrossfade(a);
     if (
       "mediaSession" in navigator &&
       isFinite(a.duration) &&
@@ -667,6 +755,60 @@ if ("mediaSession" in navigator) {
   h("seekbackward", () => (au.currentTime -= 10));
   h("seekforward", () => (au.currentTime += 10));
 }
+
+/* ---------- playback settings ---------- */
+const crossfadeInput = $("#crossfade");
+crossfadeInput.value = S.crossfade;
+crossfadeInput.disabled = !canCrossfade;
+$("#crossfade-note").hidden = canCrossfade;
+function showCrossfadeValue() {
+  $("#crossfade-value").textContent = S.crossfade ? S.crossfade + " s" : "Off";
+  crossfadeInput.setAttribute("aria-valuetext", S.crossfade ? S.crossfade + " seconds" : "Off");
+}
+showCrossfadeValue();
+crossfadeInput.oninput = () => {
+  S.crossfade = Number(crossfadeInput.value);
+  LS.set("crossfade", S.crossfade);
+  if (!S.crossfade) finishFade();
+  showCrossfadeValue();
+};
+
+let sleepDeadline = 0, sleepInterval = 0;
+function clearSleepTimer(message) {
+  clearInterval(sleepInterval);
+  sleepDeadline = 0;
+  $("#sleep-remaining").hidden = true;
+  $("#sleep-cancel").hidden = true;
+  $("#sleep-start").textContent = "Start timer";
+  $("#sleep-status").textContent = message;
+}
+function refreshSleepTimer() {
+  if (!sleepDeadline) return false;
+  const seconds = Math.ceil((sleepDeadline - Date.now()) / 1000);
+  if (seconds > 0) {
+    $("#sleep-remaining").textContent = fmt(seconds) + " remaining";
+    return false;
+  }
+  finishFade();
+  au.pause();
+  clearSleepTimer("Playback paused by the sleep timer.");
+  return true;
+}
+$("#sleep-start").onclick = () => {
+  clearInterval(sleepInterval);
+  sleepDeadline = Date.now() + Number($("#sleep-length").value) * 60_000;
+  $("#sleep-remaining").hidden = false;
+  $("#sleep-cancel").hidden = false;
+  $("#sleep-start").textContent = "Restart timer";
+  $("#sleep-status").textContent = "Sleep timer is running.";
+  refreshSleepTimer();
+  sleepInterval = setInterval(refreshSleepTimer, 1000);
+};
+$("#sleep-cancel").onclick = () => {
+  clearSleepTimer("Sleep timer cancelled.");
+  $("#sleep-start").focus();
+};
+document.addEventListener("visibilitychange", refreshSleepTimer);
 
 /* ---------- full-screen player ---------- */
 const fullPlayer = $("#full-player");
@@ -711,7 +853,7 @@ $("#help").onclick = (e) => {
   if (e.target.id === "help") help(false);
 };
 addEventListener("keydown", (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey || $("#help").open || $("#share-dialog").open) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || $("#help").open || $("#share-dialog").open || $("#track-menu").open) return;
   if (e.target.matches("input,select")) {
     if (e.key === "Escape") e.target.blur();
     return;
@@ -1171,6 +1313,40 @@ async function load(poll) {
   }
 }
 
+/* ---------- track actions ---------- */
+const trackMenu = $("#track-menu");
+let menuTrack;
+
+function openTrackMenu(track, opener) {
+  if (!track) return;
+  menuTrack = track;
+  $("#track-menu-title").textContent = track.title;
+  $("#track-download").href = mediaUrl("download", track.id);
+  $("#queue-next-label").textContent = queuedNext === track.id ? "Remove from next" : "Play next";
+  trackMenu.showModal();
+  const anchor = opener.getBoundingClientRect();
+  const { width, height } = trackMenu.getBoundingClientRect();
+  const bottom = Math.min(innerHeight - 8, playerDock.getBoundingClientRect().top - 4);
+  trackMenu.style.left = Math.max(8, Math.min(anchor.right - width, innerWidth - width - 8)) + "px";
+  trackMenu.style.top = Math.max(8, anchor.bottom + height + 4 <= bottom
+    ? anchor.bottom + 4 : Math.min(anchor.top - height - 4, bottom - height)) + "px";
+}
+
+trackMenu.onclick = (event) => {
+  if (event.target === trackMenu || event.target.closest("#track-download")) trackMenu.close();
+};
+$("#queue-next").onclick = () => {
+  queuedNext = queuedNext === menuTrack.id ? null : menuTrack.id;
+  trackMenu.close();
+  renderNext();
+  if (cur !== null) preload();
+  toast(queuedNext ? "Playing next: " + menuTrack.title : "Removed from next");
+};
+$("#track-share").onclick = () => {
+  trackMenu.close();
+  openShare(menuTrack);
+};
+
 /* ---------- track sharing ---------- */
 const sharedKey = new URLSearchParams(location.search).get("track");
 const qr = $("#share-qr");
@@ -1223,9 +1399,8 @@ $("#copy-share").onclick = async () => {
     $("#share-status").textContent = "Select Copy on your device to copy the link.";
   }
 };
-$("#now-share").onclick = () => openShare(currentTrack);
 $("#shared-play").onclick = () => play(sharedKey);
-$("#shared-share").onclick = () => openShare(byId(sharedKey));
+$("#shared-menu").onclick = (event) => openTrackMenu(byId(sharedKey), event.currentTarget);
 $("#share-dialog").onclick = (event) => {
   if (event.target === $("#share-dialog")) $("#share-dialog").close();
 };

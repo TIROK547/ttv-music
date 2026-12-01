@@ -13,7 +13,8 @@ It keeps the searchable library, four player themes, and a ZIP download for each
 - Next track is preloaded, so songs change without a wait
 - Search, sort, favorites (saved in the browser), shuffle, repeat, keyboard shortcuts, lock-screen controls
 - Open the full-screen player from the dock or the current track
-- Share a track with a direct link or a downloadable QR code
+- Track menu for Play next, Download, and sharing a direct link or QR code
+- Playback settings for a sleep timer and a 0–15 second crossfade
 - Download individual tracks from the library or channel ZIPs from Settings
 - Responsive: phones, tablets, laptops and big screens, portrait and landscape
 - Listening profile with session history, top tracks and daily playback time
@@ -139,7 +140,11 @@ and floating player.
 Cyberpunk uses a synth display and angled tabs. Study has a paper-like layout
 with serif headings.
 
-Use the share button beside a track to copy its link or download its QR code.
+Open the track’s menu to play it next, download it, or share its link and QR
+code. Selecting another track to play next replaces the current selection.
+
+Under **Playback** in Settings, start or cancel a sleep timer and set the
+automatic crossfade length. Crossfade starts at Off and is unavailable on iOS.
 A shared track is playable even if its channel is outside the recipient's
 library selection, as long as that channel is still configured on the server.
 
