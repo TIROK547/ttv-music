@@ -13,6 +13,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import AnyHttpUrl
 
 from library import Library, PublishedTrack, Track
 
@@ -168,25 +169,27 @@ async def list_tracks(request: Request, response: Response):
     return sorted(library.tracks.values(), key=lambda track: track.id, reverse=True)
 
 
-def blob_redirect(url: str, download: bool = False) -> RedirectResponse:
-    if download:
-        url += "?download=1"
+def media_redirect(url: AnyHttpUrl, *, download: bool = False) -> RedirectResponse:
+    destination = str(url)
+    if download and (url.host or "").endswith(".blob.vercel-storage.com"):
+        # Older indexes still point to Blob, which sets Content-Disposition through this query parameter.
+        destination = str(httpx.URL(destination).copy_set_param("download", "1"))
     # A temporary redirect preserves the browser's Range header for playback.
-    return RedirectResponse(url, headers={"Cache-Control": "no-store"})
+    return RedirectResponse(destination, headers={"Cache-Control": "no-store"})
 
 
 @app.head("/api/stream/{tid}", include_in_schema=False)
 @app.get("/api/stream/{tid}")
 async def stream(request: Request, tid: int):
     track = await get_track(request, tid)
-    return blob_redirect(str(track.audio_url))
+    return media_redirect(track.audio_url)
 
 
 @app.head("/api/download/{tid}", include_in_schema=False)
 @app.get("/api/download/{tid}")
 async def download(request: Request, tid: int):
     track = await get_track(request, tid)
-    return blob_redirect(str(track.audio_url), download=True)
+    return media_redirect(track.audio_url, download=True)
 
 
 @app.head("/api/cover/{tid}", include_in_schema=False)
@@ -195,14 +198,14 @@ async def cover(request: Request, tid: int):
     track = await get_track(request, tid)
     if track.cover_url is None:
         raise HTTPException(404, "no cover for this track")
-    return blob_redirect(str(track.cover_url))
+    return media_redirect(track.cover_url)
 
 
 @app.head("/api/download-all", include_in_schema=False)
 @app.get("/api/download-all")
 async def download_all(request: Request):
     library = await get_library(request)
-    return blob_redirect(str(library.archive_url), download=True)
+    return media_redirect(library.archive_url, download=True)
 
 
 @app.get("/", include_in_schema=False)

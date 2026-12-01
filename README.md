@@ -3,7 +3,7 @@
 A Vercel-ready version of [TT Music](https://github.com/TIROK547/tt-music) for playing music posted in a public Telegram channel.
 It keeps the searchable library, four player themes, and one-click zip download.
 
-- **Player:** FastAPI on Vercel and plain HTML, CSS, and JavaScript. Audio, covers, and the zip are served by Vercel Blob, which supports seeking and large downloads.
+- **Player:** FastAPI on Vercel and plain HTML, CSS, and JavaScript. Audio, covers, and the zip are served directly from public S3 storage such as ParsPack.
 - **Sync:** one GitHub Actions job reads the channel with [Telethon](https://docs.telethon.dev), uploads new media, and publishes the updated library. The player does not need Telegram credentials or a writable disk.
 
 ## Features
@@ -19,7 +19,7 @@ It keeps the searchable library, four player themes, and one-click zip download.
 ## Deploy to Vercel
 
 1. [Import `TIROK547/ttv-music` into Vercel](https://vercel.com/new). Use the repository root and the **FastAPI** framework preset with the default build settings.
-2. Create a **Public** [Vercel Blob store](https://vercel.com/docs/vercel-blob/public-storage) dedicated to this app. Get a read-write token from the store or by connecting the store with **Add a read-write token env var to this connection** selected. The published audio, covers, zip, and index are accessible to anyone with their Blob URLs.
+2. Create an S3 bucket dedicated to this app. In [ParsPack Cloud Storage](https://my.parspack.com/), set the bucket to **Public** in its [access settings](https://docs.parspack.com/cloud-storage/access-level-management-of-buckets/). Copy the bucket name, HTTPS endpoint, and S3 access keys from the panel. The sync key needs to list, read, upload (including multipart uploads), and delete objects in this bucket. The index, audio, covers, and zip are accessible to anyone with their URLs. ParsPack serves these at `https://<endpoint>/<bucket>/<object-key>`.
 3. Get your Telegram `api_id` and `api_hash` at [my.telegram.org](https://my.telegram.org) under **API development tools**. Generate a session just for this repo, so the original TT Music installation can keep using its own session:
 
    ```bash
@@ -34,16 +34,26 @@ It keeps the searchable library, four player themes, and one-click zip download.
    |---|---|
    | `API_ID`, `API_HASH` | Telegram API credentials |
    | `TG_SESSION` | The value printed by `login.py`, without the `TG_SESSION=` prefix |
-   | `BLOB_READ_WRITE_TOKEN` | The token for your public Blob store |
+   | `S3_ACCESS_KEY_ID` | S3 Access Key from the storage panel |
+   | `S3_SECRET_ACCESS_KEY` | S3 Secret Key from the storage panel |
 
-   Then add a repository **variable** named `CHANNEL` with the public channel username (e.g. `tirok_words`). Keep the Telegram session and Blob token in GitHub secrets; only the public index URL is needed by the player.
+   On the **Variables** tab, add:
 
-5. Open [**Actions → Sync Telegram library**](https://github.com/TIROK547/ttv-music/actions/workflows/sync-library.yml), select **Run workflow** on `main`, and wait for it to finish. The first run copies the whole library and builds the zip. Copy the `LIBRARY_URL` value from the **Publish library to Vercel Blob** log.
+   | Variable | Value |
+   |---|---|
+   | `CHANNEL` | Public Telegram channel username, e.g. `tirok_words` |
+   | `S3_ENDPOINT_URL` | HTTPS endpoint, e.g. `https://c123456.parspack.net` |
+   | `S3_BUCKET` | Bucket name, e.g. `c123456` |
+   | `S3_REGION` | S3 signing region; defaults to `ir` for ParsPack |
+
+5. Open [**Actions → Sync Telegram library**](https://github.com/TIROK547/ttv-music/actions/workflows/sync-library.yml), select **Run workflow** on `main`, and wait for it to finish. The first run copies the whole library and builds the zip. Copy the `LIBRARY_URL` value from the **Publish library to S3** log.
 6. Add that URL as `LIBRARY_URL` under the Vercel project's **Settings → Environment Variables**, then **redeploy**. Open the deployment and play a track.
+
+When migrating from Vercel Blob, reuse the existing `CHANNEL` and Telegram secrets. The first S3 sync imports the library from Telegram. Replace the old `LIBRARY_URL` after that sync succeeds. The workflow uses the S3 secrets in place of `BLOB_READ_WRITE_TOKEN`. Vercel only needs the public index URL.
 
 The job checks for channel changes hourly and can be run manually for an immediate update. New tracks appear without a Vercel redeploy. GitHub may disable scheduled workflows in public repos after 60 days without repo activity; re-enable the workflow from the Actions tab if needed.
 
-Blob storage includes the individual tracks and the zip, so allow roughly twice the library size, plus room for a previous snapshot during an update. The sync removes superseded files under its channel prefix after the older index has had time to leave the caches. Check [Blob usage limits](https://vercel.com/docs/vercel-blob/usage-and-pricing), especially on Hobby.
+Allow roughly four times the total audio size plus room for growth. The tracks and one zip take about twice the audio size, and successive updates can temporarily retain three zips. Keep object versioning off for a dedicated music bucket so deleted snapshots free space. Check ParsPack's [traffic allowance](https://docs.parspack.com/cloud-storage/cloud-consumption-charts/) for streaming and zip downloads.
 
 ## Run locally without Docker
 
@@ -131,7 +141,7 @@ Each running player instance accepts at most `MAX_USERS_PER_HOUR` distinct IPs w
 - The list lives in memory, resets on cold starts, and is independent across Vercel function instances.
 - It counts IPs, so people behind one network (a family, an office) count as one visitor.
 - Background refreshes from an idle open tab do not keep a slot alive.
-- Direct public Blob downloads do not go through the player limit.
+- Direct public storage downloads do not go through the player limit.
 
 ## API
 
@@ -139,7 +149,7 @@ Each running player instance accepts at most `MAX_USERS_PER_HOUR` distinct IPs w
 |---|---|
 | `GET /` | The player page |
 | `GET /api/tracks` | Track list (JSON) |
-| `GET /api/stream/{id}` | Redirect to the audio stream; Blob supports range requests |
+| `GET /api/stream/{id}` | Redirect to the audio stream, with byte ranges for seeking |
 | `GET /api/download/{id}` | Redirect to download one track |
 | `GET /api/cover/{id}` | Redirect to the cover thumbnail, when the post has one |
 | `GET /api/download-all` | Redirect to the prebuilt zip of every track |
@@ -169,6 +179,7 @@ certs/              TLS files (git-ignored)
 ## Troubleshooting
 
 - **Invalid or expired `TG_SESSION`:** run `python login.py` again and update the GitHub secret with the value after `TG_SESSION=`.
+- **S3 URLs return `403` without credentials:** set the dedicated ParsPack bucket to **Public** in its bucket settings, then start a fresh workflow run.
 - **Library unavailable:** confirm the sync job succeeded, `LIBRARY_URL` is the public index URL from its log, and you redeployed after adding it to Vercel.
 - **Empty track list:** confirm `CHANNEL` points to a public channel the Telegram account can read and that it contains music posts. Voice notes and plain documents are ignored.
 - **503 "hourly listener limit":** raise `MAX_USERS_PER_HOUR`, or wait for the retry time shown.

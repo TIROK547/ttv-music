@@ -4,26 +4,141 @@ import json
 import mimetypes
 import os
 import re
+import shutil
 import zipfile
-from collections.abc import Awaitable, Callable
+from base64 import b64encode
+from contextlib import closing
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import BinaryIO
-from urllib.parse import unquote, urlsplit
+from urllib.error import HTTPError
+from urllib.parse import quote, unquote, urlsplit
+from urllib.request import urlopen
+from uuid import uuid4
 
+import boto3
+from boto3.s3.transfer import TransferConfig
+from botocore.config import Config
+from pydantic import AnyHttpUrl
 from telethon import TelegramClient, errors
 from telethon.sessions import StringSession
 from telethon.tl.types import Channel, InputMessagesFilterMusic, Message
-from vercel import blob
-from vercel.api import session
 
 from library import Library, PublishedTrack
 
 PART_SIZE = 32 * 1024 * 1024
-CHUNK_SIZE = 1024 * 1024
+MEDIA_CACHE = "public, max-age=2592000, immutable"
 TELEGRAM_DOWNLOAD_IDLE_TIMEOUT = 90
 TELEGRAM_PROGRESS_INTERVAL = 15
+
+
+@dataclass(frozen=True)
+class StoredObject:
+    size: int
+    last_modified: datetime
+
+
+def add_delete_content_md5(request, **_):
+    # ParsPack requires the legacy Content-MD5 header even when the SDK sends a checksum.
+    digest = hashlib.md5(request.body, usedforsecurity=False).digest()
+    request.headers["Content-MD5"] = b64encode(digest).decode("ascii")
+
+
+class S3Bucket:
+    def __init__(self, endpoint: str, name: str, region: str, access_key: str, secret_key: str):
+        self.name = name
+        self.base_url = f"{endpoint}/{name}"
+        self.client = boto3.client(
+            "s3",
+            endpoint_url=endpoint,
+            region_name=region,
+            aws_access_key_id=access_key,
+            aws_secret_access_key=secret_key,
+            config=Config(
+                signature_version="s3v4",
+                s3={"addressing_style": "path"},
+                request_checksum_calculation="when_required",
+                response_checksum_validation="when_required",
+                retries={"mode": "standard", "total_max_attempts": 4},
+                connect_timeout=10,
+                read_timeout=60,
+            ),
+        )
+        self.client.meta.events.register("before-sign.s3.DeleteObjects", add_delete_content_md5)
+        self.transfer = TransferConfig(
+            multipart_threshold=PART_SIZE, multipart_chunksize=PART_SIZE, max_concurrency=2,
+        )
+
+    def url(self, key: str) -> str:
+        return f"{self.base_url}/{quote(key)}"
+
+    def key(self, url: AnyHttpUrl) -> str:
+        return unquote(url.path or "").removeprefix(f"/{self.name}/")
+
+    def list_objects(self, prefix: str) -> dict[str, StoredObject]:
+        pages = self.client.get_paginator("list_objects_v2").paginate(Bucket=self.name, Prefix=prefix)
+        return {
+            obj["Key"]: StoredObject(obj["Size"], obj["LastModified"])
+            for page in pages
+            for obj in page.get("Contents", [])
+        }
+
+    def read_object(self, key: str):
+        return self.client.get_object(Bucket=self.name, Key=key)["Body"]
+
+    def read_index(self, key: str) -> Library:
+        with closing(self.read_object(key)) as body:
+            return Library.model_validate_json(body.read())
+
+    def upload_bytes(self, key: str, data: bytes, content_type: str, *, cache_control: str = MEDIA_CACHE):
+        return self.client.put_object(
+            Bucket=self.name, Key=key, Body=data, ContentType=content_type, CacheControl=cache_control,
+        )
+
+    def upload_file(self, key: str, path: Path, content_type: str, filename: str) -> None:
+        # Content-Disposition is used for link downloads; audio elements can still stream the file.
+        self.client.upload_file(
+            str(path), self.name, key,
+            ExtraArgs={
+                "ContentType": content_type,
+                "ContentDisposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}",
+                "CacheControl": MEDIA_CACHE,
+            },
+            Config=self.transfer,
+        )
+
+    def check_public(self, index_key: str, has_index: bool) -> None:
+        key = index_key
+        probe = {}
+        probe_body = b"ttv-music"
+        if not has_index:
+            key = f"{index_key}.check-{uuid4().hex}"
+            result = self.upload_bytes(key, probe_body, "text/plain", cache_control="no-store")
+            probe = {"Key": key}
+            if "VersionId" in result:
+                probe["VersionId"] = result["VersionId"]
+        try:
+            with urlopen(self.url(key), timeout=10) as response:
+                if probe and response.read(len(probe_body) + 1) != probe_body:
+                    raise RuntimeError("The public S3 URL did not return the uploaded object")
+        except HTTPError as error:
+            if error.code in (401, 403):
+                raise RuntimeError("Set the dedicated music bucket to Public in ParsPack before syncing") from error
+            raise
+        finally:
+            if probe:
+                self.client.delete_object(Bucket=self.name, **probe)
+
+    def delete_objects(self, keys: list[str]) -> None:
+        for offset in range(0, len(keys), 100):
+            response = self.client.delete_objects(
+                Bucket=self.name,
+                Delete={"Objects": [{"Key": key} for key in keys[offset:offset + 100]]},
+            )
+            if failures := response.get("Errors"):
+                first = failures[0]
+                raise RuntimeError(f"Could not delete S3 object {first['Key']!r}: {first['Code']}")
 
 
 def track_filename(title: str, artist: str, ext: str) -> str:
@@ -32,76 +147,6 @@ def track_filename(title: str, artist: str, ext: str) -> str:
     # Leave room for the extension and the prefix used for duplicate zip entries.
     safe = safe.encode("utf-8")[:200].decode("utf-8", errors="ignore").rstrip(" .")
     return (safe or "track") + ext
-
-
-async def retry_upload(pathname: str, upload: Callable[[], Awaitable[blob.PutResult]]) -> blob.PutResult:
-    for delay in (2, 4, 8):
-        try:
-            return await upload()
-        except blob.BlobError as error:
-            status = error.status_code
-            # The SDK wraps connection failures in BlobUnknownError without an HTTP status.
-            if not (
-                (status is None and isinstance(error, blob.BlobUnknownError))
-                or status in (408, 429)
-                or 500 <= (status or 0) < 600
-            ):
-                raise
-            if isinstance(error, blob.BlobServiceRateLimited):
-                if error.retry_after > 60:
-                    raise
-                delay = max(delay, error.retry_after)
-            reason = f"HTTP {status}" if status else type(error.__cause__ or error).__name__
-            print(f"Vercel Blob upload of {pathname!r} failed ({reason}); retrying in {delay}s", flush=True)
-            await asyncio.sleep(delay)
-    return await upload()
-
-
-async def upload_bytes(
-    pathname: str, data: bytes, content_type: str, *, cache_control_max_age: int | None = None,
-) -> blob.PutResult:
-    return await retry_upload(
-        pathname,
-        lambda: blob.put_blob(
-            pathname, data, access="public", content_type=content_type,
-            allow_overwrite=True, cache_control_max_age=cache_control_max_age,
-        ),
-    )
-
-
-async def file_chunks(file: BinaryIO, length: int):
-    while length:
-        chunk = await asyncio.to_thread(file.read, min(length, CHUNK_SIZE))
-        if not chunk:
-            raise OSError("File ended before the upload was complete")
-        length -= len(chunk)
-        yield chunk
-
-
-async def upload_file(pathname: str, path: Path, content_type: str) -> blob.PutResult:
-    size = path.stat().st_size
-
-    async def attempt() -> blob.PutResult:
-        # Start from byte zero on retry. The previous request may have stored these same bytes.
-        with path.open("rb") as file:
-            if size < 100 * 1024 * 1024:
-                return await blob.put_blob(
-                    pathname,
-                    file_chunks(file, size),
-                    access="public",
-                    content_length=size,
-                    content_type=content_type,
-                    allow_overwrite=True,
-                )
-            async with blob.multipart_upload_blob(
-                pathname, access="public", content_type=content_type, allow_overwrite=True,
-            ) as upload:
-                for offset in range(0, size, PART_SIZE):
-                    length = min(PART_SIZE, size - offset)
-                    await upload.upload_part(file_chunks(file, length), content_length=length)
-            return upload.result
-
-    return await retry_upload(pathname, attempt)
 
 
 async def download_telegram_media(
@@ -149,7 +194,8 @@ async def download_telegram_media(
 async def publish_track(
     tg: TelegramClient,
     message: Message,
-    existing: dict[str, blob.ListBlob],
+    storage: S3Bucket,
+    existing: dict[str, StoredObject],
     prefix: str,
     workspace: Path,
 ) -> PublishedTrack:
@@ -170,23 +216,21 @@ async def publish_track(
         if not size or (file.size and size != file.size):
             raise RuntimeError(f"Incomplete Telegram download for track {message.id}")
         content_type = file.mime_type or mimetypes.guess_type(filename)[0] or "audio/mpeg"
-        print(f"Uploading track {message.id} to Vercel Blob ({size:,} bytes)", flush=True)
-        audio_url = (await upload_file(audio_path, local, content_type)).url
+        print(f"Uploading track {message.id} to S3 ({size:,} bytes)", flush=True)
+        await asyncio.to_thread(storage.upload_file, audio_path, local, content_type, filename)
     else:
         size = stored_audio.size
-        audio_url = stored_audio.url
 
     cover_url = None
     if message.document.thumbs:
         cover_path = f"{base}/cover.jpg"
-        stored_cover = existing.get(cover_path)
-        if stored_cover is not None:
-            cover_url = stored_cover.url
+        if cover_path in existing:
+            cover_url = storage.url(cover_path)
         else:
             thumbnail = await download_telegram_media(tg, message)
             if isinstance(thumbnail, bytes) and thumbnail:
-                cover = await upload_bytes(cover_path, thumbnail, "image/jpeg")
-                cover_url = cover.url
+                await asyncio.to_thread(storage.upload_bytes, cover_path, thumbnail, "image/jpeg")
+                cover_url = storage.url(cover_path)
 
     return PublishedTrack(
         id=message.id,
@@ -198,22 +242,24 @@ async def publish_track(
         date=message.date.isoformat(),
         cover=cover_url is not None,
         cover_url=cover_url,
-        audio_url=audio_url,
+        audio_url=storage.url(audio_path),
     )
 
 
-async def publish_archive(
+def publish_archive(
+    storage: S3Bucket,
     tracks: dict[int, PublishedTrack],
-    existing: dict[str, blob.ListBlob],
+    existing: dict[str, StoredObject],
     prefix: str,
     channel: str,
     workspace: Path,
 ) -> str:
     ordered = sorted(tracks.values(), key=lambda track: track.id)
     version = hashlib.sha256(json.dumps([str(t.audio_url) for t in ordered]).encode()).hexdigest()
-    pathname = f"{prefix}/archives/{version}/{channel}.zip"
-    if pathname in existing:
-        return existing[pathname].url
+    filename = f"{channel}.zip"
+    key = f"{prefix}/archives/{version}/{filename}"
+    if key in existing:
+        return storage.url(key)
 
     print(f"Building ZIP for {len(ordered)} tracks", flush=True)
     names = set()
@@ -228,71 +274,72 @@ async def publish_archive(
             if local.exists():
                 archive.write(local, name)
             else:
-                async with blob.stream_blob(str(track.audio_url), access="public") as audio:
-                    with archive.open(name, "w", force_zip64=True) as entry:
-                        async for chunk in audio:
-                            entry.write(chunk)
-    print(f"Uploading library ZIP to Vercel Blob ({path.stat().st_size:,} bytes)", flush=True)
-    return (await upload_file(pathname, path, "application/zip")).url
+                with (
+                    closing(storage.read_object(storage.key(track.audio_url))) as audio,
+                    archive.open(name, "w", force_zip64=True) as entry,
+                ):
+                    shutil.copyfileobj(audio, entry, length=1024 * 1024)
+    print(f"Uploading library ZIP to S3 ({path.stat().st_size:,} bytes)", flush=True)
+    storage.upload_file(key, path, "application/zip", filename)
+    return storage.url(key)
 
 
-def media_paths(library: Library) -> set[str]:
+def media_keys(storage: S3Bucket, library: Library) -> set[str]:
     urls = [library.archive_url]
     for track in library.tracks.values():
         urls.append(track.audio_url)
         if track.cover_url is not None:
             urls.append(track.cover_url)
-    return {unquote(urlsplit(str(url)).path.lstrip("/")) for url in urls}
+    return {storage.key(url) for url in urls}
 
 
-async def sync_library(tg: TelegramClient, channel: str, workspace: Path):
+async def sync_library(tg: TelegramClient, storage: S3Bucket, channel: str, workspace: Path):
     entity = await tg.get_entity(channel)
     if not isinstance(entity, Channel):
         raise TypeError("CHANNEL must be a public Telegram channel username")
 
     prefix = f"ttv-music/{channel}"
-    index_path = f"{prefix}/index.json"
-    existing = {item.pathname: item async for item in blob.query_blobs(prefix=f"{prefix}/")}
-    previous = None
-    index = existing.get(index_path)
-    if index is not None:
-        result = await blob.get_blob(index.url, access="public")
-        previous = Library.model_validate_json(result.body)
+    index_key = f"{prefix}/index.json"
+    existing = await asyncio.to_thread(storage.list_objects, f"{prefix}/")
+    index = existing.get(index_key)
+    await asyncio.to_thread(storage.check_public, index_key, index is not None)
+    previous = await asyncio.to_thread(storage.read_index, index_key) if index is not None else None
 
-    print(f"Checking Telegram channel @{channel} for music ({len(existing)} objects already in Blob)", flush=True)
+    print(f"Checking Telegram channel @{channel} for music ({len(existing)} objects already in S3)", flush=True)
     tracks = {}
     async for message in tg.iter_messages(entity, filter=InputMessagesFilterMusic):
         if message.file and message.document:
-            tracks[message.id] = await publish_track(tg, message, existing, prefix, workspace)
-    archive_url = await publish_archive(tracks, existing, prefix, channel, workspace)
+            tracks[message.id] = await publish_track(tg, message, storage, existing, prefix, workspace)
+    archive_url = await asyncio.to_thread(publish_archive, storage, tracks, existing, prefix, channel, workspace)
     library = Library(
         channel=channel, channel_title=entity.title, tracks=tracks, archive_url=archive_url,
     )
-    if index is not None and library == previous:
-        url = index.url
+    if library == previous:
         print(f"Library unchanged ({len(tracks)} tracks)")
     else:
         # Publish the index last so a failed sync leaves the working library available.
-        result = await upload_bytes(
-            index_path, library.model_dump_json().encode(), "application/json", cache_control_max_age=60,
+        await asyncio.to_thread(
+            storage.upload_bytes,
+            index_key, library.model_dump_json().encode(), "application/json", cache_control="public, max-age=60",
         )
-        url = result.url
         print(f"Published {len(tracks)} tracks")
-    print(f"LIBRARY_URL={url}", flush=True)
+    print(f"LIBRARY_URL={storage.url(index_key)}", flush=True)
 
     # Keep the previous snapshot readable while CDN and function caches refresh.
-    if previous is not None and datetime.now(UTC) - index.uploaded_at >= timedelta(minutes=20):
-        keep = media_paths(library) | media_paths(previous)
+    if index is not None and previous is not None and datetime.now(UTC) - index.last_modified >= timedelta(minutes=20):
+        keep = media_keys(storage, library) | media_keys(storage, previous)
         obsolete = [
-            path for path in existing
-            if path.startswith((f"{prefix}/tracks/", f"{prefix}/archives/")) and path not in keep
+            key for key in existing
+            if key.startswith((f"{prefix}/tracks/", f"{prefix}/archives/")) and key not in keep
         ]
-        for offset in range(0, len(obsolete), 100):
-            await blob.delete_blob(obsolete[offset:offset + 100])
+        await asyncio.to_thread(storage.delete_objects, obsolete)
 
 
 async def main():
-    keys = ("API_ID", "API_HASH", "TG_SESSION", "CHANNEL", "BLOB_READ_WRITE_TOKEN")
+    keys = (
+        "API_ID", "API_HASH", "TG_SESSION", "CHANNEL",
+        "S3_ENDPOINT_URL", "S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY",
+    )
     env = {key: os.getenv(key, "").strip() for key in keys}
     missing = [key for key, value in env.items() if not value]
     if missing:
@@ -305,9 +352,23 @@ async def main():
     except ValueError:
         raise SystemExit("API_ID must be a number") from None
 
+    endpoint = env["S3_ENDPOINT_URL"].rstrip("/")
+    if "://" not in endpoint:
+        endpoint = f"https://{endpoint}"
+    parts = urlsplit(endpoint)
+    if (
+        parts.scheme != "https" or not parts.hostname or parts.username is not None
+        or parts.path or parts.query or parts.fragment
+    ):
+        raise SystemExit("S3_ENDPOINT_URL must be an HTTPS S3 endpoint, such as https://c123456.parspack.net")
+
     tg = TelegramClient(
         StringSession(env["TG_SESSION"]), api_id, env["API_HASH"],
         receive_updates=False, raise_last_call_error=True,
+    )
+    storage = S3Bucket(
+        endpoint, env["S3_BUCKET"], os.getenv("S3_REGION", "").strip() or "ir",
+        env["S3_ACCESS_KEY_ID"], env["S3_SECRET_ACCESS_KEY"],
     )
     try:
         print(f"Connecting to Telegram for @{channel}", flush=True)
@@ -315,9 +376,9 @@ async def main():
         if not await tg.is_user_authorized():
             raise SystemExit("TG_SESSION is invalid or expired; run login.py to create a new one")
         with TemporaryDirectory(prefix="ttv-music-") as workspace:
-            async with session():
-                await sync_library(tg, channel, Path(workspace))
+            await sync_library(tg, storage, channel, Path(workspace))
     finally:
+        storage.client.close()
         await tg.disconnect()
 
 
