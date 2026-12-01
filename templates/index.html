@@ -87,16 +87,19 @@
               <canvas id="viz" aria-hidden="true"></canvas>
               <button type="button" class="art-expand" id="art-expand" aria-label="Open full-screen player" aria-haspopup="dialog" aria-controls="full-player"><span data-ic="expand"></span></button>
             </div>
-            <section id="lyrics-panel" class="lyrics-panel" aria-label="Lyrics" tabindex="0" hidden>
-              <p id="lyrics-status" role="status"></p>
-              <ol id="lyrics-lines" hidden></ol>
-              <p id="lyrics-text" dir="auto" hidden></p>
-            </section>
             <div class="now-details">
-              <h3 id="ttl">Nothing playing</h3>
-              <p id="art">Choose a track from the library.</p>
-              <p id="src"></p>
+              <div class="now-track-info">
+                <h3 id="ttl" dir="auto">Nothing playing</h3>
+                <p id="art" dir="auto">Choose a track from the library.</p>
+                <p id="src"></p>
+              </div>
               <div class="up-next" id="up-next" hidden><h3>Up next</h3><div id="nxt"></div></div>
+              <section id="lyrics-panel" class="lyrics-panel" aria-label="Lyrics" hidden>
+                <p id="lyrics-status" role="status"></p>
+                <ol id="lyrics-lines" tabindex="0" aria-label="Synced lyrics" hidden></ol>
+                <p id="lyrics-text" dir="auto" tabindex="0" hidden></p>
+                <button type="button" class="btn" id="lyrics-expand" aria-controls="lyrics-lines" aria-expanded="false" hidden>Show all lyrics</button>
+              </section>
             </div>
           </section>
         </div>

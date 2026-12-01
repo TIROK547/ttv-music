@@ -13,7 +13,7 @@ It keeps the searchable library, five player themes, and a ZIP download for each
 - Next track is preloaded, so songs change without a wait
 - Search, sort, favorites (saved in the browser), shuffle, repeat, keyboard shortcuts, lock-screen controls
 - Open the full-screen player from the dock or the current track
-- Open **Lyrics** in the full-screen player for line-by-line lyrics from LRCLIB, or plain text when timing is unavailable
+- Open **Lyrics** in the full-screen player to see the current line and its neighbors. Double-click the lyrics or select **Show all lyrics** for the full text. Untimed lyrics appear as plain text.
 - Track menu for Play next, Download, and sharing a direct link or QR code
 - Playback settings for a sleep timer and a 0–15 second crossfade
 - Download individual tracks from the library or channel ZIPs from Settings

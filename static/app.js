@@ -836,29 +836,59 @@ const lyricsPanel = $("#lyrics-panel");
 const lyricsStatus = $("#lyrics-status");
 const lyricsList = $("#lyrics-lines");
 const lyricsText = $("#lyrics-text");
-const playerStage = nowPanel.querySelector(".stage");
-let showLyrics = false, lyricsKey = null, lyricsRequest = null, lyricCues = [], activeLyric = -1;
+const lyricsExpand = $("#lyrics-expand");
+let showLyrics = false, allLyrics = false, lyricsKey = null, lyricsRequest = null, lyricCues = [], activeLyric = -2;
+
+function renderLyricWindow(index, animate = false) {
+  const previous = lyricCues.findLastIndex((cue, position) => position < index && cue.row);
+  const next = lyricCues.findIndex((cue, position) => position > index && cue.row);
+  const rows = [previous, index, next].map((position) => lyricCues[position]?.row).filter(Boolean);
+  const oldPositions = animate ? new Map([...lyricsList.children].filter((row) => !row.hidden)
+    .map((row) => [row, row.getBoundingClientRect().top])) : null;
+  for (const row of lyricsList.children) {
+    row.getAnimations().forEach((animation) => animation.cancel());
+    row.hidden = !allLyrics && !rows.includes(row);
+  }
+  if (!oldPositions) return;
+  for (const row of rows) {
+    const top = row.getBoundingClientRect().top;
+    const shift = oldPositions.has(row) ? oldPositions.get(row) - top : row.offsetHeight * Math.sign(index - activeLyric);
+    row.animate([{ transform: `translateY(${shift}px)`, opacity: oldPositions.has(row) ? 1 : 0 },
+      { transform: "translateY(0)", opacity: 1 }], { duration: 300, easing: "cubic-bezier(.2,.7,.25,1)" });
+  }
+}
 
 function updateLyricLine(time) {
   if (lyricsPanel.hidden || !lyricCues.length) return;
   const index = lyricCues.findLastIndex((cue) => cue.time <= time);
   if (index === activeLyric) return;
   lyricCues[activeLyric]?.row?.removeAttribute("aria-current");
+  lyricCues[index]?.row?.setAttribute("aria-current", "true");
+  if (!allLyrics) renderLyricWindow(index, activeLyric !== -2 && !playerMotionPreference.matches);
   activeLyric = index;
-  const row = lyricCues[index]?.row;
-  if (row) {
-    row.setAttribute("aria-current", "true");
-    lyricsPanel.scrollTop = row.offsetTop + (row.offsetHeight - lyricsPanel.clientHeight) / 2;
-  } else if (index < 0) {
-    lyricsPanel.scrollTop = 0;
-  }
 }
+
+function toggleAllLyrics() {
+  if (!lyricCues.length) return;
+  allLyrics = !allLyrics;
+  lyricsList.classList.toggle("all-lyrics", allLyrics);
+  lyricsExpand.setAttribute("aria-expanded", String(allLyrics));
+  lyricsExpand.textContent = allLyrics ? "Show current lines" : "Show all lyrics";
+  renderLyricWindow(activeLyric);
+  const row = lyricCues[activeLyric]?.row;
+  lyricsList.scrollTop = allLyrics && row ? row.offsetTop - lyricsList.clientHeight / 3 : 0;
+}
+
+lyricsExpand.onclick = toggleAllLyrics;
+lyricsPanel.ondblclick = (event) => {
+  if (!event.target.closest("button")) toggleAllLyrics();
+};
 
 async function refreshLyrics() {
   lyricsToggle.disabled = !currentTrack;
   const visible = Boolean(currentTrack && showLyrics && fullPlayer.open);
   lyricsToggle.setAttribute("aria-pressed", String(visible));
-  playerStage.hidden = visible;
+  fullPlayer.classList.toggle("show-lyrics", visible);
   lyricsPanel.hidden = !visible;
   const duration = currentTrack?.duration > 0 ? 0 :
     (au.readyState >= HTMLMediaElement.HAVE_METADATA && Number.isFinite(au.duration) ? au.duration.toFixed(2) : 0);
@@ -867,11 +897,15 @@ async function refreshLyrics() {
   lyricsRequest?.abort();
   lyricsKey = key;
   lyricCues = [];
-  activeLyric = -1;
+  activeLyric = -2;
+  allLyrics = false;
+  lyricsList.classList.remove("all-lyrics");
+  lyricsExpand.setAttribute("aria-expanded", "false");
+  lyricsExpand.textContent = "Show all lyrics";
   lyricsList.replaceChildren();
-  lyricsList.hidden = lyricsText.hidden = true;
+  lyricsList.hidden = lyricsText.hidden = lyricsExpand.hidden = true;
   if (!visible) return;
-  lyricsPanel.scrollTop = 0;
+  lyricsList.scrollTop = lyricsText.scrollTop = 0;
   lyricsStatus.textContent = "Finding lyrics…";
   const controller = lyricsRequest = new AbortController();
   try {
@@ -890,7 +924,7 @@ async function refreshLyrics() {
         return { time, row };
       });
       lyricsStatus.textContent = "";
-      lyricsList.hidden = false;
+      lyricsList.hidden = lyricsExpand.hidden = false;
       updateLyricLine(au.currentTime);
     } else if (result.status === "plain") {
       lyricsStatus.textContent = "Lyrics · no timing available";
