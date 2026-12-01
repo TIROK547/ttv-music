@@ -1,18 +1,19 @@
 # TTV Music
 
-A Vercel-ready version of [TT Music](https://github.com/TIROK547/tt-music) for playing music posted in a public Telegram channel.
-It keeps the searchable library, four player themes, and one-click zip download.
+A Vercel-ready version of [TT Music](https://github.com/TIROK547/tt-music) for playing music posted in a public Telegram channels.
+It keeps the searchable library, four player themes, and a ZIP download for each channel.
 
 - **Player:** FastAPI on Vercel and plain HTML, CSS, and JavaScript. Audio, covers, and the zip are served directly from public S3 storage such as ParsPack.
-- **Sync:** one GitHub Actions job reads the channel with [Telethon](https://docs.telethon.dev), uploads new media, and publishes the updated library. The player does not need Telegram credentials or a writable disk.
+- **Sync:** one GitHub Actions job reads the configured channels with [Telethon](https://docs.telethon.dev), uploads new media, and publishes the updated library. The player does not need Telegram credentials or a writable disk.
 
 ## Features
 
-- Streams audio from a Telegram channel, with cover art when the posts have it
+- Streams audio from one or more configured Telegram channels with cover art when available
 - Next track is preloaded, so songs change without a wait
 - Search, sort, favorites (saved in the browser), shuffle, repeat, keyboard shortcuts, lock-screen controls
-- `GET /api/download-all` downloads every track as one zip
+- Download individual tracks or a ZIP for each selected channel
 - Responsive: phones, tablets, laptops and big screens, portrait and landscape
+- Listening profile with session history, top tracks and daily playback time
 - Per-instance visitor limit (default 20 distinct visitors per hour)
 - Configurable branding, default theme, and footer links
 
@@ -75,7 +76,7 @@ Player settings are environment variables in Vercel, or in `.env` for local runs
 |---|---|---|
 | `LIBRARY_URL` | required for playback | Public `index.json` URL printed by the sync job. With `CHANNELS`, use an S3 URL ending in `/ttv-music/<channel>/index.json`. |
 | `CHANNELS` | uses one index if unset | Comma-separated public Telegram channel usernames synced to the same S3 bucket |
-| `SITE_NAME` | `TTV Music` | Page title, header, and boot text. In the terminal theme it becomes `ttv-music:~$`, in cyberpunk `TTV//MUSIC` |
+| `SITE_NAME` | `TTV Music` | Site name in the page title and navigation |
 | `DEFAULT_THEME` | `terminal` | `terminal`, `spotify`, `cyberpunk` or `study`. Visitors can switch, and their choice is remembered |
 | `FOOTER_TEXT` | empty | Text shown in the footer |
 | `FOOTER_LINKS` | empty | Footer links as `Label\|URL`, comma separated. Only `http(s)` links are accepted |
@@ -125,16 +126,15 @@ Caddy then gets a free, trusted Let's Encrypt certificate automatically (DNS mus
 
 The visitor limit reads the real client IP from `X-Forwarded-For`, which Caddy sets. If you use another proxy, make sure it sets that header, and keep port 8000 bound to `127.0.0.1` so nobody can reach the app directly and fake it.
 
-## Themes and customizing
+## Settings and listening history
 
-- **terminal** (default): amber phosphor on black, CRT scanlines, block-character visualizer.
-- **spotify**: dark grey with green accents, rounded cards, backdrop tinted by the cover art. It borrows the feel, not the exact design.
-- **cyberpunk**: neon city skyline, rain, ring and wave visualizers, glitching title.
-- **study**: soft dusk colors, a slowly turning cover, almost no controls.
+Open **Settings** to choose your channels, request a channel by emailing
+`dev@tirok.ir`, or switch between Terminal, Spotify, Cyberpunk and Study.
+The `T` shortcut also cycles through the themes.
 
-The theme buttons are in the header, and `T` cycles through them.
-
-To change colors or add a theme, edit `static/style.css`. Each theme is a block of CSS variables at the top (`[data-theme=study]{ ... }`) plus a few layout overrides further down. A new theme also needs an entry in the `TH` object near the top of `static/app.js` (heading text, visualizer modes) and a button in `templates/index.html`.
+**Profile** shows playback time, your most-listened tracks and listening sessions.
+A session starts in a new tab or page visit. Reloading the tab keeps its current
+session. Settings and listening history are saved in that browser.
 
 ## Visitor limit
 
@@ -147,14 +147,18 @@ Each running player instance accepts at most `MAX_USERS_PER_HOUR` distinct IPs w
 
 ## API
 
+Pass `?channel=<username>` to target a configured channel. The track list includes
+all configured channels if the parameter is omitted. Stream, cover, download
+and ZIP routes default to the first channel.
+
 | Endpoint | Description |
 |---|---|
 | `GET /` | The player page |
-| `GET /api/tracks` | Track list (JSON) |
+| `GET /api/tracks` | Track list with channel usernames (JSON) |
 | `GET /api/stream/{id}` | Redirect to the audio stream, with byte ranges for seeking |
 | `GET /api/download/{id}` | Redirect to download one track |
 | `GET /api/cover/{id}` | Redirect to the cover thumbnail, when the post has one |
-| `GET /api/download-all` | Redirect to the prebuilt zip of every track |
+| `GET /api/download-all` | Redirect to the prebuilt ZIP of every track in the channel |
 
 ## Keyboard shortcuts
 

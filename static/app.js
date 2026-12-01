@@ -64,7 +64,7 @@ const IC = {
 };
 const ic = (n, fill) => {
   const [d, f] = IC[n];
-  return `<svg viewBox="0 0 24 24" fill="${f || fill ? "currentColor" : "none"}" stroke="${f ? "none" : "currentColor"}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>`;
+  return `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="${f || fill ? "currentColor" : "none"}" stroke="${f ? "none" : "currentColor"}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>`;
 };
 $$("[data-ic]").forEach((e) => (e.innerHTML = ic(e.dataset.ic)));
 
@@ -111,6 +111,7 @@ const durationLabel = (duration) => Number.isFinite(duration) && duration > 0 ? 
 let T = [],
   V = [],
   cur = null,
+  currentTrack = null,
   hist = [],
   muted = false,
   E = 0;
@@ -172,33 +173,23 @@ function genArt(t) {
   let s = 0;
   for (const ch of t.id) s = (31 * s + ch.charCodeAt(0)) >>> 0;
   const h = s % 360;
-  const r = () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296;
   const g = x.createLinearGradient(0, 0, 256, 256);
-  g.addColorStop(0, `hsl(${h} 90% 50%)`);
-  g.addColorStop(1, `hsl(${(h + 80) % 360} 90% 22%)`);
+  g.addColorStop(0, `hsl(${h} 33% 32%)`);
+  g.addColorStop(1, `hsl(${(h + 30) % 360} 38% 13%)`);
   x.fillStyle = g;
   x.fillRect(0, 0, 256, 256);
   x.strokeStyle = "rgba(255,255,255,.12)";
-  for (let i = 0; i < 256; i += 16) {
+  for (let radius = 72; radius <= 116; radius += 7) {
     x.beginPath();
-    x.moveTo(i, 0);
-    x.lineTo(i, 256);
-    x.moveTo(0, i);
-    x.lineTo(256, i);
+    x.arc(128, 128, radius, 0, 2 * Math.PI);
     x.stroke();
   }
-  for (let i = 0; i < 14; i++) {
-    x.fillStyle = `hsla(${(h + r() * 120) % 360},100%,${40 + r() * 30}%,${0.15 + r() * 0.35})`;
-    x.fillRect(r() * 256, r() * 256, 20 + r() * 120, 3 + r() * 14);
-  }
-  x.font = "700 150px Impact,Bahnschrift,sans-serif";
+  x.font = "600 68px system-ui,sans-serif";
   x.textAlign = "center";
   x.textBaseline = "middle";
-  const ch = (t.title.match(/[\p{L}\p{N}]/u) || ["#"])[0].toUpperCase();
-  x.fillStyle = "rgba(0,0,0,.35)";
-  x.fillText(ch, 134, 138);
+  const initial = (t.title.match(/[\p{L}\p{N}]/u) || ["#"])[0].toUpperCase();
   x.fillStyle = "#fff";
-  x.fillText(ch, 128, 130);
+  x.fillText(initial, 128, 132);
   return (artCache[t.id] = c.toDataURL("image/jpeg", 0.8));
 }
 const coverSrc = (t) => t.cover ? mediaUrl("cover", t.id) : genArt(t);
@@ -270,6 +261,7 @@ function play(id, fromHist) {
   deck(t);
 }
 function deck(t) {
+  currentTrack = t;
   const artist = t.artist || "Unknown artist";
   document.body.classList.add("has-track");
   $("#ttl").textContent = $("#dock-title").textContent = t.title;
@@ -303,7 +295,9 @@ function renderNext() {
   const next = cur === null ? null : byId(pickNext());
   $("#up-next").hidden = !next || next.id === cur;
   $("#nxt").innerHTML = !$("#up-next").hidden
-    ? `<div class="next-track">${thumbnail(next)}<span>${esc(next.title)}</span></div>`
+    ? `<div class="next-track">${thumbnail(next)}<div>
+        <strong dir="auto">${esc(next.title)}</strong><small dir="auto">${esc(next.artist || "Unknown artist")}</small>
+      </div><span class="track-time">${durationLabel(durationOf(next))}</span></div>`
     : "";
 }
 
@@ -418,8 +412,8 @@ $("#list").onclick = (event) => {
   if (action.hasAttribute("data-f")) toggleFav(id);
   else play(id);
 };
-$("#list").addEventListener("error", (e) => {
-  if (e.target.tagName === "IMG") e.target.hidden = true;
+document.addEventListener("error", (e) => {
+  if (e.target instanceof HTMLImageElement && e.target.matches(".th img")) e.target.hidden = true;
 }, true);
 $("#q").oninput = render;
 $("#sort").value = S.sort;
@@ -1104,7 +1098,7 @@ function recordListening(a) {
   const elapsed = (sample.time - previous.time) / 1000;
   const advanced = (sample.position - previous.position) / a.playbackRate;
   if (advanced <= 0 || !Number.isFinite(advanced) || advanced > elapsed + .35) return;
-  const track = byId(cur);
+  const track = currentTrack;
   if (!track) return;
   const date = new Date();
   const day = dayKey(date);
@@ -1135,9 +1129,15 @@ function stopListening(a) {
   saveListening();
 }
 
-addEventListener("pagehide", saveListening);
+addEventListener("pagehide", () => {
+  recordListening(au);
+  saveListening();
+});
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) saveListening();
+  if (document.hidden) {
+    recordListening(au);
+    saveListening();
+  }
 });
 addEventListener("storage", (event) => {
   if (event.key?.startsWith("tw_listening_") && !$("#page-profile").hidden) renderProfile();
