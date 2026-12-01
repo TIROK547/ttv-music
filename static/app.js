@@ -426,6 +426,7 @@ function deck(t) {
   }
   renderNext();
   favUI();
+  if (trackChanged) refreshLyrics();
   if ("mediaSession" in navigator)
     navigator.mediaSession.metadata = new MediaMetadata({
       title: t.title,
@@ -703,6 +704,7 @@ A.forEach((a) => {
     $("#du").textContent = durationLabel(
       Number.isFinite(a.duration) && a.duration > 0 ? a.duration : durationOf(t),
     );
+    refreshLyrics();
   });
   a.onloadedmetadata = a.ondurationchange = updateDuration;
   a.onerror = g(() => {
@@ -722,6 +724,7 @@ A.forEach((a) => {
     } else step(1);
   });
   a.ontimeupdate = g(() => {
+    updateLyricLine(a.currentTime);
     if (refreshSleepTimer()) return;
     recordListening(a);
     if (!drag) {
@@ -828,6 +831,83 @@ const dockExpand = $("#dock-expand");
 const playerMotionPreference = matchMedia("(prefers-reduced-motion: reduce)");
 const fullPlayerClip = "inset(0% 0% 0% 0% round 0px)";
 let fullPlayerOpener, playerOrigin, playerAnimation = null, playerClosing = false;
+const lyricsToggle = $("#lyrics-toggle");
+const lyricsPanel = $("#lyrics-panel");
+const lyricsStatus = $("#lyrics-status");
+const lyricsList = $("#lyrics-lines");
+const lyricsText = $("#lyrics-text");
+const playerStage = nowPanel.querySelector(".stage");
+let showLyrics = false, lyricsKey = null, lyricsRequest = null, lyricCues = [], activeLyric = -1;
+
+function updateLyricLine(time) {
+  if (lyricsPanel.hidden || !lyricCues.length) return;
+  const index = lyricCues.findLastIndex((cue) => cue.time <= time);
+  if (index === activeLyric) return;
+  lyricCues[activeLyric]?.row?.removeAttribute("aria-current");
+  activeLyric = index;
+  const row = lyricCues[index]?.row;
+  if (row) {
+    row.setAttribute("aria-current", "true");
+    lyricsPanel.scrollTop = row.offsetTop + (row.offsetHeight - lyricsPanel.clientHeight) / 2;
+  } else if (index < 0) {
+    lyricsPanel.scrollTop = 0;
+  }
+}
+
+async function refreshLyrics() {
+  lyricsToggle.disabled = !currentTrack;
+  const visible = Boolean(currentTrack && showLyrics && fullPlayer.open);
+  lyricsToggle.setAttribute("aria-pressed", String(visible));
+  playerStage.hidden = visible;
+  lyricsPanel.hidden = !visible;
+  const duration = currentTrack?.duration > 0 ? 0 :
+    (au.readyState >= HTMLMediaElement.HAVE_METADATA && Number.isFinite(au.duration) ? au.duration.toFixed(2) : 0);
+  const key = visible ? mediaUrl("lyrics", currentTrack.id) + (duration ? `&duration=${duration}` : "") : null;
+  if (key === lyricsKey) return;
+  lyricsRequest?.abort();
+  lyricsKey = key;
+  lyricCues = [];
+  activeLyric = -1;
+  lyricsList.replaceChildren();
+  lyricsList.hidden = lyricsText.hidden = true;
+  if (!visible) return;
+  lyricsPanel.scrollTop = 0;
+  lyricsStatus.textContent = "Finding lyrics…";
+  const controller = lyricsRequest = new AbortController();
+  try {
+    const response = await fetch(key, { signal: controller.signal });
+    if (!response.ok) throw new Error("Lyrics request failed");
+    const result = await response.json();
+    if (controller.signal.aborted) return;
+    if (result.status === "synced") {
+      lyricCues = result.lines.map(({ time, text }) => {
+        const row = text ? document.createElement("li") : null;
+        if (row) {
+          row.dir = "auto";
+          row.textContent = text;
+          lyricsList.append(row);
+        }
+        return { time, row };
+      });
+      lyricsStatus.textContent = "";
+      lyricsList.hidden = false;
+      updateLyricLine(au.currentTime);
+    } else if (result.status === "plain") {
+      lyricsStatus.textContent = "Lyrics · no timing available";
+      lyricsText.textContent = result.text;
+      lyricsText.hidden = false;
+    } else {
+      lyricsStatus.textContent = result.status === "instrumental" ? "Instrumental track" : "No matching lyrics found";
+    }
+  } catch {
+    if (!controller.signal.aborted) lyricsStatus.textContent = "Could not load lyrics. Toggle Lyrics to retry.";
+  }
+}
+
+lyricsToggle.onclick = () => {
+  showLyrics = !showLyrics;
+  refreshLyrics();
+};
 
 function playerClipFrom(opener) {
   const { top, right, bottom, left } = opener.getBoundingClientRect();
@@ -842,6 +922,7 @@ function openFullPlayer(opener) {
   playerOrigin = playerClipFrom(playerDock.contains(opener) ? playerDock : opener);
   $(".full-player-content").append(nowPanel, playerDock, $("#toast"));
   fullPlayer.showModal();
+  refreshLyrics();
   fullPlayer.scrollTop = 0;
   if (!playerMotionPreference.matches) {
     playerAnimation = fullPlayer.animate(
@@ -873,6 +954,7 @@ fullPlayer.querySelector("form").addEventListener("submit", minimizeFullPlayer);
 
 fullPlayer.addEventListener("close", () => {
   if (fullPlayer.open) return;
+  refreshLyrics();
   playerAnimation?.cancel();
   playerAnimation = null;
   playerClosing = false;

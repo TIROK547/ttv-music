@@ -13,6 +13,7 @@ It keeps the searchable library, five player themes, and a ZIP download for each
 - Next track is preloaded, so songs change without a wait
 - Search, sort, favorites (saved in the browser), shuffle, repeat, keyboard shortcuts, lock-screen controls
 - Open the full-screen player from the dock or the current track
+- Open **Lyrics** in the full-screen player for line-by-line lyrics from LRCLIB, or plain text when timing is unavailable
 - Track menu for Play next, Download, and sharing a direct link or QR code
 - Playback settings for a sleep timer and a 0–15 second crossfade
 - Download individual tracks from the library or channel ZIPs from Settings
@@ -172,6 +173,7 @@ and ZIP routes default to the first channel.
 | `GET /` | The player page |
 | `GET /api/tracks` | Track list with channel usernames (JSON) |
 | `GET /api/stream/{id}` | Redirect to the audio stream, with byte ranges for seeking |
+| `GET /api/lyrics/{id}?channel=<username>` | Find lyrics for the track in LRCLIB (JSON) |
 | `GET /api/download/{id}` | Redirect to download one track |
 | `GET /api/share-qr/{id}?channel=<username>` | PNG QR code for the public track link |
 | `GET /api/cover/{id}` | Redirect to the cover thumbnail, when the post has one |
@@ -186,6 +188,7 @@ and ZIP routes default to the first channel.
 ```
 app.py              FastAPI player, library cache, media redirects, visitor limit
 library.py          Published library and track metadata
+lyrics.py           LRCLIB lookup, recording matching, and LRC parsing
 login.py            One-time helper that prints TG_SESSION
 scripts/sync_library.py  Telegram sync and archive publishing
 .github/workflows/sync-library.yml  Scheduled and manual sync

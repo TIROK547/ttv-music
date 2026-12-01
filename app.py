@@ -15,12 +15,13 @@ import httpx
 import qrcode
 from qrcode.image.pure import PyPNGImage
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import AnyHttpUrl
 
 from library import ChannelTrack, Library, PublishedTrack
+from lyrics import find_lyrics
 
 LIBRARY_URL = os.getenv("LIBRARY_URL", "").strip()
 CHANNELS = tuple(dict.fromkeys(
@@ -112,6 +113,7 @@ class LibraryCache:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     async with httpx.AsyncClient(timeout=5) as client:
+        app.state.http = client
         app.state.libraries = {
             channel: LibraryCache(client, url, channel) for channel, url in LIBRARY_URLS.items()
         }
@@ -217,6 +219,24 @@ async def share_qr(request: Request, tid: int, channel: str):
     buffer = io.BytesIO()
     image.save(buffer)
     return Response(buffer.getvalue(), media_type="image/png")
+
+
+@app.get("/api/lyrics/{tid}")
+async def track_lyrics(
+    request: Request, response: Response, tid: int, channel: str,
+    duration: float = Query(0, ge=0, le=86400),
+):
+    track = await get_track(request, tid, channel)
+    try:
+        async with asyncio.timeout(18):
+            result = await find_lyrics(request.app.state.http, track.title, track.artist, track.duration or duration)
+    except (TimeoutError, httpx.HTTPError, ValueError) as error:
+        retry = error.response.headers.get("Retry-After") if isinstance(error, httpx.HTTPStatusError) else None
+        headers = {"Retry-After": retry} if retry else None
+        raise HTTPException(503, "Lyrics service temporarily unavailable", headers=headers) from error
+    lifetime = 300 if result["status"] == "missing" else 3600
+    response.headers["Cache-Control"] = f"private, max-age={lifetime}"
+    return result
 
 
 @app.get("/api/tracks", response_model=list[ChannelTrack])
