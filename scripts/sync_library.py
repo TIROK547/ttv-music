@@ -21,6 +21,7 @@ from uuid import uuid4
 import boto3
 from boto3.s3.transfer import TransferConfig
 from botocore.config import Config
+from botocore.exceptions import ReadTimeoutError
 from mutagen import File, MutagenError
 from pydantic import AnyHttpUrl
 from telethon import TelegramClient, errors
@@ -32,6 +33,8 @@ from library import Library, PublishedTrack
 from media_duration import duration_of, read_duration
 
 PART_SIZE = 32 * 1024 * 1024
+LIST_PAGE_SIZE = 100
+MIN_LIST_PAGE_SIZE = 25
 MEDIA_CACHE = "public, max-age=2592000, immutable"
 COVER_VERSION = 2
 TELEGRAM_DOWNLOAD_IDLE_TIMEOUT = 90
@@ -82,12 +85,32 @@ class S3Bucket:
         return unquote(url.path or "").removeprefix(f"/{self.name}/")
 
     def list_objects(self, prefix: str) -> dict[str, StoredObject]:
-        pages = self.client.get_paginator("list_objects_v2").paginate(Bucket=self.name, Prefix=prefix)
-        return {
-            obj["Key"]: StoredObject(obj["Size"], obj["LastModified"])
-            for page in pages
-            for obj in page.get("Contents", [])
-        }
+        params = {"Bucket": self.name, "Prefix": prefix, "MaxKeys": LIST_PAGE_SIZE}
+        objects = {}
+        while True:
+            try:
+                page = self.client.list_objects_v2(**params)
+            except ReadTimeoutError:
+                if params["MaxKeys"] <= MIN_LIST_PAGE_SIZE:
+                    raise
+                params["MaxKeys"] //= 2
+                print(
+                    f"S3 listing timed out for {prefix}; retrying with {params['MaxKeys']} objects per page",
+                    flush=True,
+                )
+                continue
+
+            objects.update(
+                (obj["Key"], StoredObject(obj["Size"], obj["LastModified"]))
+                for obj in page.get("Contents", [])
+            )
+            print(f"Listed {len(objects):,} S3 objects for {prefix}", flush=True)
+            if not page["IsTruncated"]:
+                return objects
+            token = page.get("NextContinuationToken")
+            if not token or token == params.get("ContinuationToken"):
+                raise RuntimeError(f"S3 did not advance the listing for {prefix}")
+            params["ContinuationToken"] = token
 
     def read_object(self, key: str):
         return self.client.get_object(Bucket=self.name, Key=key)["Body"]
@@ -399,6 +422,7 @@ async def sync_library(tg: TelegramClient, storage: S3Bucket, channel: str, work
 
     prefix = f"ttv-music/{channel}"
     index_key = f"{prefix}/index.json"
+    print(f"Listing stored objects for @{channel}", flush=True)
     existing = await asyncio.to_thread(storage.list_objects, f"{prefix}/")
     index = existing.get(index_key)
     await asyncio.to_thread(storage.check_public, index_key, index is not None)
