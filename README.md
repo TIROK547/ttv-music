@@ -131,8 +131,9 @@ The visitor limit reads the real client IP from `X-Forwarded-For`, which Caddy s
 
 Open **Settings** to choose your channels, request a channel by emailing
 `dev@tirok.ir`, or switch between Terminal, Spotify, Cyberpunk and Study.
-The `T` shortcut also cycles through the themes. Terminal uses a warm, compact
-table and amber controls. Spotify uses a cover gallery and floating player.
+The `T` shortcut also cycles through the themes. Terminal uses warm amber
+controls and pixel art for missing cover images. Spotify uses a cover gallery
+and floating player.
 Cyberpunk uses a synth display and angled tabs. Study has a paper-like layout
 with serif headings.
 

@@ -150,6 +150,10 @@ function setTheme(n) {
   S.viz = 0;
   LS.set("theme", n);
   document.documentElement.dataset.theme = n;
+  if (n === "terminal") $("#idle-art").src = terminalArt();
+  if (currentTrack) {
+    for (const img of $$("[data-fallback]")) img.src = fallbackArt(currentTrack);
+  }
   const cs = getComputedStyle(document.documentElement);
   CA = cs.getPropertyValue("--a-rgb").trim();
   CB = cs.getPropertyValue("--b-rgb").trim();
@@ -193,6 +197,42 @@ function genArt(t) {
   x.fillText(initial, 128, 132);
   return (artCache[t.id] = c.toDataURL("image/jpeg", 0.8));
 }
+let sunset;
+function terminalArt() {
+  if (sunset) return sunset;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 40;
+  const paint = canvas.getContext("2d");
+  paint.fillStyle = "#201713";
+  paint.fillRect(0, 0, 40, 40);
+  paint.fillStyle = "#332019";
+  paint.fillRect(0, 13, 40, 27);
+  paint.fillStyle = "#4a291c";
+  paint.fillRect(0, 20, 40, 20);
+
+  paint.fillStyle = "#ad7542";
+  for (const [x, y] of [[5, 6], [14, 8], [31, 5], [35, 12], [9, 14]]) {
+    paint.fillRect(x, y, 1, 1);
+  }
+  for (let y = 12; y <= 25; y++) {
+    const radius = Math.floor(Math.sqrt(64 - (y - 19) ** 2));
+    paint.fillStyle = y < 19 ? "#efb664" : y < 22 ? "#d88b45" : "#b96b34";
+    paint.fillRect(20 - radius, y, radius * 2 + 1, 1);
+  }
+
+  for (let x = 0; x < 40; x++) {
+    const ridge = Math.min(28 - Math.max(0, 8 - Math.abs(x - 5)),
+      29 - Math.max(0, 8 - Math.abs(x - 34)));
+    paint.fillStyle = "#693b27";
+    paint.fillRect(x, ridge, 1, 40 - ridge);
+    const foreground = 33 - Math.max(0, 5 - Math.abs(x - 30));
+    paint.fillStyle = "#2c1f1b";
+    paint.fillRect(x, foreground, 1, 40 - foreground);
+  }
+  return (sunset = canvas.toDataURL());
+}
+
+const fallbackArt = (t) => S.theme === "terminal" ? terminalArt() : genArt(t);
 const coverSrc = (t) => t.cover ? mediaUrl("cover", t.id) : genArt(t);
 
 /* ---------- audio graph ---------- */
@@ -272,9 +312,11 @@ function deck(t) {
   for (const img of [$("#cover"), $("#dock-cover")]) {
     img.onerror = () => {
       img.onerror = null;
-      img.src = genArt(t);
+      img.dataset.fallback = "";
+      img.src = fallbackArt(t);
     };
-    img.src = coverSrc(t);
+    img.toggleAttribute("data-fallback", !t.cover);
+    img.src = t.cover ? coverSrc(t) : fallbackArt(t);
     img.hidden = false;
   }
   $("#du").textContent = durationLabel(au.duration > 0 && Number.isFinite(au.duration) ? au.duration : durationOf(t));

@@ -526,41 +526,17 @@ input[type="range"] { margin: 0; min-width: 0; min-height: 24px; accent-color: v
 
 .tile-play { display: none; }
 
-/* Terminal: warm, compact, and loosely inspired by arcade controls. */
-[data-theme="terminal"] {
-  --bg: #15120f;
-  --panel: #1d1813;
-  --line: #4a3a29;
-  --dim: #cabbab;
-  --radius: 6px;
-  --head: system-ui, sans-serif;
-}
-[data-theme="terminal"] .track-time,
-[data-theme="terminal"] .bar { font-family: var(--mono); }
-[data-theme="terminal"] .track-head {
-  background: #211a13;
-  border-radius: 4px 4px 0 0;
-}
-[data-theme="terminal"] #list > li { min-height: 53px; }
-[data-theme="terminal"] #list > li.cur { box-shadow: inset 3px 0 var(--a); }
-[data-theme="terminal"] .track-play .th { width: 35px; height: 35px; border-radius: 4px; }
-[data-theme="terminal"] .now-panel {
-  background: var(--panel);
-  border-top: 2px solid color-mix(in srgb, var(--a) 50%, var(--line));
-}
-[data-theme="terminal"] .stage {
-  border: 1px solid var(--line);
-  background: #130f0a;
-}
-[data-theme="terminal"] .stage #cframe { bottom: 17%; }
-[data-theme="terminal"] .stage #viz { mask-image: linear-gradient(transparent 62%, #000 84%); }
-[data-theme="terminal"] .dock {
-  background: #1b1612;
-  box-shadow: inset 0 3px #241b14;
-}
-[data-theme="terminal"] .tr .ib:not(.big) {
-  border: 1px solid var(--line);
-  border-radius: 6px;
+#idle-art { display: none; }
+[data-theme="terminal"] #idle-art[src],
+[data-theme="terminal"] #cover[data-fallback],
+[data-theme="terminal"] #dock-cover[data-fallback] { image-rendering: pixelated; }
+[data-theme="terminal"] #idle-art[src] {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 /* Spotify-inspired: cover gallery, kelly-lime play controls, floating player. */
@@ -760,8 +736,6 @@ input[type="range"] { margin: 0; min-width: 0; min-height: 24px; accent-color: v
   [data-theme="study"] .library { grid-column: 1; grid-row: auto; }
   [data-theme="cyberpunk"] body:not(.has-track) .library,
   [data-theme="study"] body:not(.has-track) .library { grid-row: 1; }
-  [data-theme="terminal"] .stage #cframe { bottom: 0; }
-  [data-theme="terminal"] .stage #viz { mask-image: none; }
 }
 @media (max-width: 700px) {
   [data-theme="spotify"], [data-theme="study"] { --dock-height: calc(142px + env(safe-area-inset-bottom)); }
@@ -799,7 +773,6 @@ input[type="range"] { margin: 0; min-width: 0; min-height: 24px; accent-color: v
   }
 }
 @media (max-width: 440px) {
-  [data-theme="terminal"] .track-play .th { width: 26px; height: 26px; }
   [data-theme="spotify"] .tile-play { width: 30px; height: 30px; }
   [data-theme="spotify"] #list > li { padding: 6px; grid-template-columns: minmax(0, 1fr) repeat(3, 27px); }
   [data-theme="spotify"] .mini { min-width: 27px; }
