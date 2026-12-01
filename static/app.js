@@ -836,7 +836,6 @@ const lyricsPanel = $("#lyrics-panel");
 const lyricsStatus = $("#lyrics-status");
 const lyricsList = $("#lyrics-lines");
 const lyricsText = $("#lyrics-text");
-const lyricsExpand = $("#lyrics-expand");
 let showLyrics = false, allLyrics = false, lyricsKey = null, lyricsRequest = null, lyricCues = [], activeLyric = -2;
 
 function renderLyricWindow(index, animate = false) {
@@ -872,17 +871,12 @@ function toggleAllLyrics() {
   if (!lyricCues.length) return;
   allLyrics = !allLyrics;
   lyricsList.classList.toggle("all-lyrics", allLyrics);
-  lyricsExpand.setAttribute("aria-expanded", String(allLyrics));
-  lyricsExpand.textContent = allLyrics ? "Show current lines" : "Show all lyrics";
   renderLyricWindow(activeLyric);
   const row = lyricCues[activeLyric]?.row;
   lyricsList.scrollTop = allLyrics && row ? row.offsetTop - lyricsList.clientHeight / 3 : 0;
 }
 
-lyricsExpand.onclick = toggleAllLyrics;
-lyricsPanel.ondblclick = (event) => {
-  if (!event.target.closest("button")) toggleAllLyrics();
-};
+lyricsList.ondblclick = toggleAllLyrics;
 
 async function refreshLyrics() {
   lyricsToggle.disabled = !currentTrack;
@@ -900,10 +894,8 @@ async function refreshLyrics() {
   activeLyric = -2;
   allLyrics = false;
   lyricsList.classList.remove("all-lyrics");
-  lyricsExpand.setAttribute("aria-expanded", "false");
-  lyricsExpand.textContent = "Show all lyrics";
   lyricsList.replaceChildren();
-  lyricsList.hidden = lyricsText.hidden = lyricsExpand.hidden = true;
+  lyricsList.hidden = lyricsText.hidden = true;
   if (!visible) return;
   lyricsList.scrollTop = lyricsText.scrollTop = 0;
   lyricsStatus.textContent = "Finding lyrics…";
@@ -924,7 +916,7 @@ async function refreshLyrics() {
         return { time, row };
       });
       lyricsStatus.textContent = "";
-      lyricsList.hidden = lyricsExpand.hidden = false;
+      lyricsList.hidden = false;
       updateLyricLine(au.currentTime);
     } else if (result.status === "plain") {
       lyricsStatus.textContent = "Lyrics · no timing available";
