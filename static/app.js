@@ -58,6 +58,8 @@ const IC = {
     "M12 21s-8-5.5-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 10c0 5.5-8 11-8 11z",
   ],
   viz: ["M5 20V10M10 20V4M15 20v-8M20 20V8"],
+  expand: ["M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"],
+  minimize: ["m5 9 7 7 7-7"],
   share: ["M16 5a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0m0 14a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M3 12a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0m5-1 8-5m-8 7 8 5"],
   dl: ["M12 3v12m0 0-4-4m4 4 4-4M4 21h16"],
   vol: ["M4 9v6h4l5 4V5L8 9H4zM16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"],
@@ -322,9 +324,17 @@ function deck(t) {
   $("#du").textContent = durationLabel(au.duration > 0 && Number.isFinite(au.duration) ? au.duration : durationOf(t));
   $("#src").innerHTML = channelLink(t.channel, false);
   document.title = t.title + " · " + CFG.name;
-  $("#list .cur")?.classList.remove("cur");
+  const previous = $("#list .cur");
+  if (previous) {
+    previous.classList.remove("cur");
+    const previousTrack = byId(previous.dataset.id);
+    if (previousTrack) previous.querySelector(".track-play").ariaLabel = trackActionLabel(previousTrack);
+  }
   const li = $(`#list [data-id="${t.id}"]`);
-  if (li) li.classList.add("cur");
+  if (li) {
+    li.classList.add("cur");
+    li.querySelector(".track-play").ariaLabel = trackActionLabel(t);
+  }
   renderNext();
   favUI();
   if ("mediaSession" in navigator)
@@ -394,7 +404,7 @@ function preload() {
   pre = { id };
 }
 function toggle() {
-  if (!au.src) {
+  if (!au.src || au.error) {
     if (cur !== null && byId(cur)) play(cur);
     else if (V.length) play(V[0].id);
     return;
@@ -411,6 +421,9 @@ function thumbnail(t, playable = false) {
   const image = t.cover ? `<img loading="lazy" src="${mediaUrl("cover", t.id)}" alt="">` : "";
   return `<span class="th" aria-hidden="true">${ic("note")}${image}${playable ? `<span class="tile-play">${ic("play")}</span>` : ""}</span>`;
 }
+
+const isActiveTrack = (id) => cur === id && !!au.getAttribute("src") && !au.error;
+const trackActionLabel = (t) => (isActiveTrack(t.id) ? "Open player for " : "Play ") + t.title;
 
 function render() {
   const q = $("#q").value.trim().toLowerCase();
@@ -431,7 +444,7 @@ function render() {
   $("#list").innerHTML = V.map((t) => {
     const favorite = favs.has(t.id);
     return `<li data-id="${t.id}" class="track-grid${t.id === cur ? " cur" : ""}">
-      <button class="track-play" type="button" aria-label="Play ${esc(t.title)}">${thumbnail(t, true)}<span dir="auto">${esc(t.title)}</span></button>
+      <button class="track-play" type="button" aria-label="${esc(trackActionLabel(t))}">${thumbnail(t, true)}<span dir="auto">${esc(t.title)}</span></button>
       <span class="track-source"><span dir="auto">${esc(t.artist || "Unknown artist")}</span><span>@${esc(t.channel)}</span></span>
       <span class="track-time">${durationLabel(durationOf(t))}</span>
       <button class="mini" data-f aria-label="Favorite" aria-pressed="${favorite}">${ic("heart", favorite)}</button>
@@ -458,6 +471,7 @@ $("#list").onclick = (event) => {
   const { id } = action.closest("li").dataset;
   if (action.hasAttribute("data-f")) toggleFav(id);
   else if (action.hasAttribute("data-share")) openShare(byId(id));
+  else if (isActiveTrack(id)) openFullPlayer(action);
   else play(id);
 };
 document.addEventListener("error", (e) => {
@@ -598,6 +612,8 @@ A.forEach((a) => {
   });
   a.onloadedmetadata = a.ondurationchange = updateDuration;
   a.onerror = g(() => {
+    const rowAction = $("#list .cur .track-play");
+    if (rowAction && currentTrack) rowAction.ariaLabel = trackActionLabel(currentTrack);
     $("#pp").classList.remove("buf");
     toast("Could not load this track");
   });
@@ -651,6 +667,38 @@ if ("mediaSession" in navigator) {
   h("seekforward", () => (au.currentTime += 10));
 }
 
+/* ---------- full-screen player ---------- */
+const fullPlayer = $("#full-player");
+const nowPanel = $(".now-panel");
+const panelHome = nowPanel.parentElement;
+const playerDock = $("#deck");
+const dockExpand = $("#dock-expand");
+let fullPlayerOpener;
+
+function openFullPlayer(opener) {
+  if (fullPlayer.open) return;
+  fullPlayerOpener = opener;
+  $(".full-player-content").append(nowPanel, playerDock, $("#toast"));
+  fullPlayer.showModal();
+  fullPlayer.scrollTop = 0;
+}
+
+fullPlayer.addEventListener("close", () => {
+  if (fullPlayer.open) return;
+  panelHome.append(nowPanel);
+  fullPlayer.before(playerDock);
+  document.body.append($("#toast"));
+  const opener = fullPlayerOpener.getClientRects().length ? fullPlayerOpener : dockExpand;
+  opener.focus({ preventScroll: true });
+});
+
+dockExpand.onclick = () => openFullPlayer(dockExpand);
+$("#art-expand").onclick = (event) => openFullPlayer(event.currentTarget);
+$("#ttl").onclick = () => openFullPlayer($("#art-expand"));
+playerDock.onclick = (event) => {
+  if (!event.target.closest("button, a, input")) openFullPlayer(dockExpand);
+};
+
 /* ---------- help + keys ---------- */
 function help(on) {
   const dialog = $("#help");
@@ -693,6 +741,7 @@ addEventListener("keydown", (e) => {
     setTheme(THEMES[(THEMES.indexOf(S.theme) + 1) % THEMES.length]);
     toast("Theme: " + S.theme);
   } else if (e.key === "/") {
+    if (fullPlayer.open) return;
     e.preventDefault();
     if ($("#page-library").hidden) {
       addEventListener("hashchange", () => $("#q").focus(), { once: true });

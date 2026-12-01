@@ -84,11 +84,14 @@
                 <img id="cover" alt="" width="256" height="256" hidden>
               </div>
               <canvas id="viz" aria-hidden="true"></canvas>
+              <button type="button" class="art-expand" id="art-expand" aria-label="Open full-screen player" aria-haspopup="dialog" aria-controls="full-player"><span data-ic="expand"></span></button>
             </div>
-            <h3 id="ttl">Nothing playing</h3>
-            <p id="art">Choose a track from the library.</p>
-            <p id="src"></p>
-            <div class="up-next" id="up-next" hidden><h3>Up next</h3><div id="nxt"></div></div>
+            <div class="now-details">
+              <h3 id="ttl">Nothing playing</h3>
+              <p id="art">Choose a track from the library.</p>
+              <p id="src"></p>
+              <div class="up-next" id="up-next" hidden><h3>Up next</h3><div id="nxt"></div></div>
+            </div>
           </section>
         </div>
 
@@ -154,10 +157,10 @@
     </div>
 
     <section id="deck" class="dock" aria-label="Music player">
-      <div class="dock-track">
+      <button type="button" class="dock-track" id="dock-expand" aria-label="Open full-screen player" aria-describedby="dock-title" aria-haspopup="dialog" aria-controls="full-player">
         <span class="dock-art"><span data-ic="note"></span><img id="dock-cover" alt="" hidden></span>
-        <div><strong id="dock-title">Nothing playing</strong><small id="dock-artist"></small></div>
-      </div>
+        <span class="dock-meta"><strong id="dock-title">Nothing playing</strong><small id="dock-artist"></small></span>
+      </button>
       <div class="transport">
         <div class="tr">
           <button class="ib" id="prev" aria-label="Previous track"><span data-ic="prev"></span></button>
@@ -181,6 +184,14 @@
         <button class="ib" id="vizb" aria-label="Change visualizer"><span data-ic="viz"></span></button>
       </div>
     </section>
+    <dialog id="full-player" aria-labelledby="full-player-title">
+      <div class="full-player-content">
+        <header class="dialog-head">
+          <h2 id="full-player-title">Music player</h2>
+          <form method="dialog"><button class="btn" aria-label="Minimize full-screen player" autofocus><span data-ic="minimize"></span>Minimize</button></form>
+        </header>
+      </div>
+    </dialog>
     <dialog id="help" aria-labelledby="help-title">
       <div class="dialog-head"><h2 id="help-title">Keyboard shortcuts</h2>
         <form method="dialog"><button class="btn" aria-label="Close keyboard shortcuts">Close</button></form>

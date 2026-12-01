@@ -11,6 +11,7 @@ It keeps the searchable library, four player themes, and a ZIP download for each
 - Streams audio from one or more configured Telegram channels with cover art when available
 - Next track is preloaded, so songs change without a wait
 - Search, sort, favorites (saved in the browser), shuffle, repeat, keyboard shortcuts, lock-screen controls
+- Open the full-screen player from the dock or the current track
 - Share a track with a direct link or a downloadable QR code
 - Download individual tracks from the library or channel ZIPs from Settings
 - Responsive: phones, tablets, laptops and big screens, portrait and landscape
