@@ -40,6 +40,13 @@
       <main>
         <div class="library-page" id="page-library">
           <section class="library" aria-labelledby="library-title">
+            <section id="shared-track" aria-labelledby="shared-label" hidden>
+              <div><h2 id="shared-label">Shared track</h2><strong id="shared-title"></strong><p id="shared-details" role="status"></p></div>
+              <div class="shared-actions" hidden>
+                <button type="button" class="btn" id="shared-play"><span data-ic="play"></span>Play track</button>
+                <button type="button" class="ib" id="shared-share" aria-label="Share this track"><span data-ic="share"></span></button>
+              </div>
+            </section>
             <header class="page-head">
               <div>
                 <h1 id="library-title" tabindex="-1">Music library</h1>
@@ -50,13 +57,6 @@
                 <ul id="archive-links" aria-label="Channel archives"></ul>
               </details>
             </header>
-            <section id="shared-track" aria-labelledby="shared-label" hidden>
-              <div><h2 id="shared-label">Shared track</h2><strong id="shared-title"></strong><p id="shared-details" role="status"></p></div>
-              <div class="shared-actions" hidden>
-                <button type="button" class="btn" id="shared-play"><span data-ic="play"></span>Play track</button>
-                <button type="button" class="ib" id="shared-share" aria-label="Share this track"><span data-ic="share"></span></button>
-              </div>
-            </section>
             <div class="library-tools">
               <label class="search"><span data-ic="search"></span>
                 <input id="q" type="search" placeholder="Search tracks, artists, or channels" autocomplete="off" aria-label="Search tracks, artists, or channels">

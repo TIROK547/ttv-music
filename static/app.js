@@ -263,6 +263,7 @@ function play(id, fromHist) {
 }
 function deck(t) {
   currentTrack = t;
+  document.body.classList.toggle("shared-is-current", t.id === sharedKey);
   $("#now-share").hidden = false;
   const artist = t.artist || "Unknown artist";
   document.body.classList.add("has-track");
@@ -364,9 +365,9 @@ function toggle() {
 }
 
 /* ---------- list ---------- */
-function thumbnail(t) {
+function thumbnail(t, playable = false) {
   const image = t.cover ? `<img loading="lazy" src="${mediaUrl("cover", t.id)}" alt="">` : "";
-  return `<span class="th" aria-hidden="true">${ic("note")}${image}</span>`;
+  return `<span class="th" aria-hidden="true">${ic("note")}${image}${playable ? `<span class="tile-play">${ic("play")}</span>` : ""}</span>`;
 }
 
 function render() {
@@ -388,7 +389,7 @@ function render() {
   $("#list").innerHTML = V.map((t) => {
     const favorite = favs.has(t.id);
     return `<li data-id="${t.id}" class="track-grid${t.id === cur ? " cur" : ""}">
-      <button class="track-play" type="button" aria-label="Play ${esc(t.title)}">${thumbnail(t)}<span dir="auto">${esc(t.title)}</span></button>
+      <button class="track-play" type="button" aria-label="Play ${esc(t.title)}">${thumbnail(t, true)}<span dir="auto">${esc(t.title)}</span></button>
       <span class="track-source"><span dir="auto">${esc(t.artist || "Unknown artist")}</span><span>@${esc(t.channel)}</span></span>
       <span class="track-time">${durationLabel(durationOf(t))}</span>
       <button class="mini" data-f aria-label="Favorite" aria-pressed="${favorite}">${ic("heart", favorite)}</button>
