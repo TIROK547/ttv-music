@@ -58,6 +58,7 @@ const IC = {
     "M12 21s-8-5.5-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 10c0 5.5-8 11-8 11z",
   ],
   viz: ["M5 20V10M10 20V4M15 20v-8M20 20V8"],
+  share: ["M16 5a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0m0 14a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M3 12a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0m5-1 8-5m-8 7 8 5"],
   dl: ["M12 3v12m0 0-4-4m4 4 4-4M4 21h16"],
   vol: ["M4 9v6h4l5 4V5L8 9H4zM16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"],
   mute: ["M4 9v6h4l5 4V5L8 9H4zM17 9l5 6M22 9l-5 6"],
@@ -262,6 +263,7 @@ function play(id, fromHist) {
 }
 function deck(t) {
   currentTrack = t;
+  $("#now-share").hidden = false;
   const artist = t.artist || "Unknown artist";
   document.body.classList.add("has-track");
   $("#ttl").textContent = $("#dock-title").textContent = t.title;
@@ -390,6 +392,7 @@ function render() {
       <span class="track-source"><span dir="auto">${esc(t.artist || "Unknown artist")}</span><span>@${esc(t.channel)}</span></span>
       <span class="track-time">${durationLabel(durationOf(t))}</span>
       <button class="mini" data-f aria-label="Favorite" aria-pressed="${favorite}">${ic("heart", favorite)}</button>
+      <button class="mini" data-share aria-label="Share ${esc(t.title)}">${ic("share")}</button>
       <a class="mini" href="${mediaUrl("download", t.id)}" download aria-label="Download ${esc(t.title)}">${ic("dl")}</a>
     </li>`;
   }).join("");
@@ -411,6 +414,7 @@ $("#list").onclick = (event) => {
   if (!action) return;
   const { id } = action.closest("li").dataset;
   if (action.hasAttribute("data-f")) toggleFav(id);
+  else if (action.hasAttribute("data-share")) openShare(byId(id));
   else play(id);
 };
 document.addEventListener("error", (e) => {
@@ -615,7 +619,7 @@ $("#help").onclick = (e) => {
   if (e.target.id === "help") help(false);
 };
 addEventListener("keydown", (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey || $("#help").open) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || $("#help").open || $("#share-dialog").open) return;
   if (e.target.matches("input,select")) {
     if (e.key === "Escape") e.target.blur();
     return;
@@ -1051,11 +1055,13 @@ async function load(poll) {
         updateChannelLinks();
       }
       render();
+      renderSharedTrack();
       if (cur === null) {
         const last = LS.get("last", null);
         const key = typeof last === "number" ? legacyChannel + ":" + last : last;
-        const t = byId(key);
-        if (t && activeChannels().includes(t.channel)) {
+        const shared = byId(sharedKey);
+        const t = shared || byId(key);
+        if (t && (shared || activeChannels().includes(t.channel))) {
           cur = t.id;
           deck(t);
         }
@@ -1065,11 +1071,71 @@ async function load(poll) {
     if (!poll || lastTrackList === undefined) {
       loadError = error.message || "Could not load tracks.";
       render();
+      renderSharedTrack();
     }
   } finally {
     loading = false;
   }
 }
+
+/* ---------- track sharing ---------- */
+const sharedKey = new URLSearchParams(location.search).get("track");
+const qr = $("#share-qr");
+const qrDownload = $("#download-qr");
+
+function renderSharedTrack() {
+  $("#shared-track").hidden = sharedKey === null;
+  if (sharedKey === null) return;
+  const track = byId(sharedKey);
+  $("#shared-title").textContent = track?.title || "";
+  const channel = sharedKey.split(":")[0];
+  const message = loadError || missingChannels.includes(channel)
+    ? "Could not load the shared track. Try again."
+    : lastTrackList === undefined ? "Loading…" : "This shared track is unavailable.";
+  $("#shared-details").textContent = track
+    ? [track.artist, "@" + track.channel].filter(Boolean).join(" · ")
+    : message;
+  $(".shared-actions").hidden = !track;
+}
+
+function openShare(track) {
+  if (!track) return;
+  const link = new URL(location.pathname, location.origin);
+  link.searchParams.set("track", track.id);
+  $("#share-name").textContent = track.title;
+  $("#share-link").value = link.href;
+  $("#share-status").textContent = "";
+  $("#qr-status").textContent = "Generating QR code…";
+  qr.hidden = qrDownload.hidden = true;
+  qrDownload.href = qr.src = mediaUrl("share-qr", track.id);
+  $("#share-dialog").showModal();
+}
+
+qr.onload = () => {
+  qr.hidden = qrDownload.hidden = false;
+  $("#qr-status").textContent = "";
+};
+qr.onerror = () => {
+  qr.hidden = qrDownload.hidden = true;
+  $("#qr-status").textContent = "QR code unavailable. You can still copy the link.";
+};
+$("#copy-share").onclick = async () => {
+  const input = $("#share-link");
+  try {
+    await navigator.clipboard.writeText(input.value);
+    $("#share-status").textContent = "Link copied.";
+  } catch {
+    input.focus();
+    input.select();
+    $("#share-status").textContent = "Select Copy on your device to copy the link.";
+  }
+};
+$("#now-share").onclick = () => openShare(currentTrack);
+$("#shared-play").onclick = () => play(sharedKey);
+$("#shared-share").onclick = () => openShare(byId(sharedKey));
+$("#share-dialog").onclick = (event) => {
+  if (event.target === $("#share-dialog")) $("#share-dialog").close();
+};
 
 /* ---------- listening profile ---------- */
 const sessionId = (() => {
@@ -1262,5 +1328,6 @@ requestAnimationFrame(frame);
 showPage();
 showChannelOptions();
 updateChannelLinks();
+renderSharedTrack();
 load();
 setInterval(() => load(true), 300000);

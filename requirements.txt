@@ -2,3 +2,4 @@ fastapi
 httpx
 pydantic>=2,<3
 uvicorn
+qrcode[png]>=8.2,<9

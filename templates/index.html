@@ -50,6 +50,13 @@
                 <ul id="archive-links" aria-label="Channel archives"></ul>
               </details>
             </header>
+            <section id="shared-track" aria-labelledby="shared-label" hidden>
+              <div><h2 id="shared-label">Shared track</h2><strong id="shared-title"></strong><p id="shared-details" role="status"></p></div>
+              <div class="shared-actions" hidden>
+                <button type="button" class="btn" id="shared-play"><span data-ic="play"></span>Play track</button>
+                <button type="button" class="ib" id="shared-share" aria-label="Share this track"><span data-ic="share"></span></button>
+              </div>
+            </section>
             <div class="library-tools">
               <label class="search"><span data-ic="search"></span>
                 <input id="q" type="search" placeholder="Search tracks, artists, or channels" autocomplete="off" aria-label="Search tracks, artists, or channels">
@@ -71,7 +78,10 @@
           </section>
 
           <section class="now-panel" aria-labelledby="now-title">
-            <h2 id="now-title">Now playing</h2>
+            <div class="now-heading">
+              <h2 id="now-title">Now playing</h2>
+              <button type="button" class="ib" id="now-share" aria-label="Share current track" hidden><span data-ic="share"></span></button>
+            </div>
             <div class="stage">
               <div id="cframe"><span data-ic="note"></span>
                 <img id="cover" alt="" width="256" height="256" hidden>
@@ -183,6 +193,23 @@
         <dt><kbd>V</kbd> <kbd>T</kbd></dt><dd>Change visualizer or theme</dd>
         <dt><kbd>/</kbd></dt><dd>Search the library</dd>
       </dl>
+    </dialog>
+    <dialog id="share-dialog" aria-labelledby="share-title">
+      <div class="dialog-head"><h2 id="share-title">Share track</h2>
+        <form method="dialog"><button class="btn" aria-label="Close share dialog">Close</button></form>
+      </div>
+      <p class="share-name" id="share-name" dir="auto"></p>
+      <label for="share-link">Track link</label>
+      <div class="share-copy">
+        <input id="share-link" type="url" readonly>
+        <button type="button" class="btn" id="copy-share" autofocus>Copy link</button>
+      </div>
+      <p id="share-status" role="status"></p>
+      <figure class="share-code">
+        <img id="share-qr" width="192" height="192" alt="QR code for the track link" hidden>
+        <a class="btn" id="download-qr" download="track-qr.png" hidden><span data-ic="dl"></span>Download QR code</a>
+      </figure>
+      <p id="qr-status" role="status"></p>
     </dialog>
     <div id="toast" role="status"></div>
   </body>

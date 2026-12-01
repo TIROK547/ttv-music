@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import html
+import io
 import ipaddress
 import json
 import logging
@@ -11,6 +12,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
+import qrcode
+from qrcode.image.pure import PyPNGImage
+
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -203,6 +207,16 @@ async def get_track(request: Request, tid: int, channel: str | None) -> Publishe
     if track is None:
         raise HTTPException(404, "unknown track")
     return track
+
+
+@app.get("/api/share-qr/{tid}")
+async def share_qr(request: Request, tid: int, channel: str):
+    await get_track(request, tid, channel)
+    link = request.base_url.include_query_params(track=f"{channel}:{tid}")
+    image = qrcode.make(str(link), image_factory=PyPNGImage, box_size=8)
+    buffer = io.BytesIO()
+    image.save(buffer)
+    return Response(buffer.getvalue(), media_type="image/png")
 
 
 @app.get("/api/tracks", response_model=list[ChannelTrack])
