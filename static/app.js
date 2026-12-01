@@ -703,7 +703,7 @@ playerDock.onclick = (event) => {
 /* ---------- help + keys ---------- */
 function help(on) {
   const dialog = $("#help");
-  if (on && !dialog.open) dialog.showModal();
+  if (on && !dialog.open && $("#helpb").getClientRects().length) dialog.showModal();
   else if (!on && dialog.open) dialog.close();
 }
 $("#helpb").onclick = () => help(true);
