@@ -316,7 +316,7 @@ def media_keys(storage: S3Bucket, library: Library) -> set[str]:
 async def sync_library(tg: TelegramClient, storage: S3Bucket, channel: str, workspace: Path):
     entity = await tg.get_entity(channel)
     if not isinstance(entity, Channel):
-        raise TypeError("CHANNEL must be a public Telegram channel username")
+        raise TypeError("CHANNELS must contain public Telegram channel usernames")
 
     prefix = f"ttv-music/{channel}"
     index_key = f"{prefix}/index.json"
@@ -360,16 +360,19 @@ async def sync_library(tg: TelegramClient, storage: S3Bucket, channel: str, work
 
 async def main():
     keys = (
-        "API_ID", "API_HASH", "TG_SESSION", "CHANNEL",
+        "API_ID", "API_HASH", "TG_SESSION",
         "S3_ENDPOINT_URL", "S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY",
     )
     env = {key: os.getenv(key, "").strip() for key in keys}
     missing = [key for key, value in env.items() if not value]
     if missing:
         raise SystemExit(f"Missing sync configuration: {', '.join(missing)}")
-    channel = env["CHANNEL"].lstrip("@").lower()
-    if not re.fullmatch(r"[a-z0-9_]+", channel):
-        raise SystemExit("CHANNEL must be a public Telegram channel username")
+    channels = tuple(dict.fromkeys(
+        part.strip().lstrip("@").lower()
+        for part in (os.getenv("CHANNELS") or os.getenv("CHANNEL", "")).split(",") if part.strip()
+    ))
+    if not channels or any(not re.fullmatch(r"[a-z0-9_]+", channel) for channel in channels):
+        raise SystemExit("CHANNELS must contain public Telegram channel usernames")
     try:
         api_id = int(env["API_ID"])
     except ValueError:
@@ -394,12 +397,20 @@ async def main():
         env["S3_ACCESS_KEY_ID"], env["S3_SECRET_ACCESS_KEY"],
     )
     try:
-        print(f"Connecting to Telegram for @{channel}", flush=True)
+        print(f"Connecting to Telegram for {len(channels)} channel(s)", flush=True)
         await tg.connect()
         if not await tg.is_user_authorized():
             raise SystemExit("TG_SESSION is invalid or expired; run login.py to create a new one")
-        with TemporaryDirectory(prefix="ttv-music-") as workspace:
-            await sync_library(tg, storage, channel, Path(workspace))
+        failed = []
+        for channel in channels:
+            try:
+                with TemporaryDirectory(prefix="ttv-music-") as workspace:
+                    await sync_library(tg, storage, channel, Path(workspace))
+            except Exception as error:
+                failed.append(channel)
+                print(f"Sync failed for @{channel}: {error}", flush=True)
+        if failed:
+            raise SystemExit(f"Could not sync: {', '.join(failed)}")
     finally:
         storage.client.close()
         await tg.disconnect()

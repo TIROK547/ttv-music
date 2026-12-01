@@ -1,4 +1,4 @@
-from pydantic import AnyHttpUrl, BaseModel
+from pydantic import AnyHttpUrl, BaseModel, Field
 
 
 class Track(BaseModel):
@@ -12,13 +12,17 @@ class Track(BaseModel):
     cover: bool
 
 
+class ChannelTrack(Track):
+    channel: str
+
+
 class PublishedTrack(Track):
     audio_url: AnyHttpUrl
     cover_url: AnyHttpUrl | None = None
 
 
 class Library(BaseModel):
-    channel: str
+    channel: str = Field(pattern=r"^[a-z0-9_]+$")
     channel_title: str
     tracks: dict[int, PublishedTrack]
     archive_url: AnyHttpUrl

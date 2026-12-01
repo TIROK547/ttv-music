@@ -41,15 +41,16 @@ It keeps the searchable library, four player themes, and one-click zip download.
 
    | Variable | Value |
    |---|---|
-   | `CHANNEL` | Public Telegram channel username, e.g. `tirok_words` |
+   | `CHANNELS` | Comma-separated public Telegram channel usernames, e.g. `tirok_words,second_channel` |
+   | `CHANNEL` | Single-channel fallback for existing workflows |
    | `S3_ENDPOINT_URL` | HTTPS endpoint, e.g. `https://c123456.parspack.net` |
    | `S3_BUCKET` | Bucket name, e.g. `c123456` |
    | `S3_REGION` | S3 signing region; defaults to `ir` for ParsPack |
 
-5. Open [**Actions → Sync Telegram library**](https://github.com/TIROK547/ttv-music/actions/workflows/sync-library.yml), select **Run workflow** on `main`, and wait for it to finish. The first run copies the whole library and builds the zip. Copy the `LIBRARY_URL` value from the **Publish library to S3** log.
-6. Add that URL as `LIBRARY_URL` under the Vercel project's **Settings → Environment Variables**, then **redeploy**. Open the deployment and play a track.
+5. Open [**Actions → Sync Telegram library**](https://github.com/TIROK547/ttv-music/actions/workflows/sync-library.yml), select **Run workflow** on `main`, and wait for it to finish. The first run copies the whole library and builds the zip. Copy a `LIBRARY_URL` value from the **Publish library to S3** log. Each channel has its own published index and ZIP.
+6. Add that URL as `LIBRARY_URL` under the Vercel project's **Settings → Environment Variables**, and set `CHANNELS` to the same list as in Actions. The app resolves the other indexes in the same bucket. Then **redeploy**, open the deployment and play a track.
 
-When migrating from Vercel Blob, reuse the existing `CHANNEL` and Telegram secrets. The first S3 sync imports the library from Telegram. Replace the old `LIBRARY_URL` after that sync succeeds. The workflow uses the S3 secrets in place of `BLOB_READ_WRITE_TOKEN`. Vercel only needs the public index URL.
+When migrating from Vercel Blob, reuse the existing `CHANNEL` and Telegram secrets. The first S3 sync imports the library from Telegram. Replace the old `LIBRARY_URL` after that sync succeeds. The workflow uses the S3 secrets in place of `BLOB_READ_WRITE_TOKEN`. Vercel uses the public index URL and the optional channel list.
 
 The job checks for channel changes hourly and can be run manually for an immediate update. New tracks appear without a Vercel redeploy. GitHub may disable scheduled workflows in public repos after 60 days without repo activity; re-enable the workflow from the Actions tab if needed.
 
@@ -72,7 +73,8 @@ Player settings are environment variables in Vercel, or in `.env` for local runs
 
 | Variable | Default | What it does |
 |---|---|---|
-| `LIBRARY_URL` | required for playback | Public `index.json` URL printed by the sync job |
+| `LIBRARY_URL` | required for playback | Public `index.json` URL printed by the sync job. With `CHANNELS`, use an S3 URL ending in `/ttv-music/<channel>/index.json`. |
+| `CHANNELS` | uses one index if unset | Comma-separated public Telegram channel usernames synced to the same S3 bucket |
 | `SITE_NAME` | `TTV Music` | Page title, header, and boot text. In the terminal theme it becomes `ttv-music:~$`, in cyberpunk `TTV//MUSIC` |
 | `DEFAULT_THEME` | `terminal` | `terminal`, `spotify`, `cyberpunk` or `study`. Visitors can switch, and their choice is remembered |
 | `FOOTER_TEXT` | empty | Text shown in the footer |
@@ -181,7 +183,7 @@ certs/              TLS files (git-ignored)
 - **Invalid or expired `TG_SESSION`:** run `python login.py` again and update the GitHub secret with the value after `TG_SESSION=`.
 - **S3 URLs return `403` without credentials:** set the dedicated ParsPack bucket to **Public** in its bucket settings, then start a fresh workflow run.
 - **Library unavailable:** confirm the sync job succeeded, `LIBRARY_URL` is the public index URL from its log, and you redeployed after adding it to Vercel.
-- **Empty track list:** confirm `CHANNEL` points to a public channel the Telegram account can read and that it contains music posts. Voice notes and plain documents are ignored.
+- **Empty track list:** confirm `CHANNELS` or `CHANNEL` points to a public channel the Telegram account can read and that it contains music posts. Voice notes and plain documents are ignored.
 - **503 "hourly listener limit":** raise `MAX_USERS_PER_HOUR`, or wait for the retry time shown.
 - **No visualizer movement on iPhone/iPad:** expected. The animation there is simulated because reading real audio can stop playback when the screen locks.
 

@@ -5,6 +5,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -15,9 +16,32 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import AnyHttpUrl
 
-from library import Library, PublishedTrack, Track
+from library import ChannelTrack, Library, PublishedTrack
 
 LIBRARY_URL = os.getenv("LIBRARY_URL", "").strip()
+CHANNELS = tuple(dict.fromkeys(
+    part.strip().lstrip("@").lower()
+    for part in os.getenv("CHANNELS", "").split(",") if part.strip()
+))
+if any(not re.fullmatch(r"[a-z0-9_]+", channel) for channel in CHANNELS):
+    raise ValueError("CHANNELS must contain Telegram channel usernames")
+
+
+def configured_libraries() -> tuple[dict[str | None, str], str]:
+    if not CHANNELS:
+        return ({None: LIBRARY_URL} if LIBRARY_URL else {}), ""
+    reference = httpx.URL(LIBRARY_URL)
+    prefix, _, suffix = reference.path.rpartition("/ttv-music/")
+    legacy, _, filename = suffix.partition("/")
+    if not reference.host or not re.fullmatch(r"[a-z0-9_]+", legacy) or filename != "index.json":
+        raise ValueError("CHANNELS needs an S3 LIBRARY_URL ending in /ttv-music/<channel>/index.json")
+    return {
+        channel: str(reference.copy_with(path=f"{prefix}/ttv-music/{channel}/index.json"))
+        for channel in CHANNELS
+    }, legacy
+
+
+LIBRARY_URLS, LEGACY_CHANNEL = configured_libraries()
 SITE_NAME = os.getenv("SITE_NAME", "TTV Music").strip() or "TTV Music"
 DEFAULT_THEME = os.getenv("DEFAULT_THEME", "terminal").strip().lower()
 if DEFAULT_THEME not in ("terminal", "spotify", "cyberpunk", "study"):
@@ -46,22 +70,25 @@ def parse_links(raw: str) -> list[dict]:
 
 
 class LibraryCache:
-    def __init__(self, client: httpx.AsyncClient):
+    def __init__(self, client: httpx.AsyncClient, url: str, channel: str | None):
         self.client = client
+        self.url = url
+        self.channel = channel
         self.current: Library | None = None
         self.refresh_at = 0.0
         self.expires_at = 0.0
         self.lock = asyncio.Lock()
 
     async def get(self) -> Library | None:
-        if not LIBRARY_URL:
-            return None
         async with self.lock:
             if time.monotonic() >= self.refresh_at:
                 try:
-                    response = await self.client.get(LIBRARY_URL)
+                    response = await self.client.get(self.url)
                     response.raise_for_status()
-                    self.current = Library.model_validate_json(response.content)
+                    library = Library.model_validate_json(response.content)
+                    if self.channel is not None and library.channel != self.channel:
+                        raise ValueError("library channel does not match configuration")
+                    self.current = library
                 except (httpx.HTTPError, httpx.InvalidURL, ValueError) as error:
                     logger.warning(
                         "Could not refresh the music library: %s", type(error).__name__,
@@ -79,7 +106,9 @@ class LibraryCache:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     async with httpx.AsyncClient(timeout=5) as client:
-        app.state.library = LibraryCache(client)
+        app.state.libraries = {
+            channel: LibraryCache(client, url, channel) for channel, url in LIBRARY_URLS.items()
+        }
         yield
 
 
@@ -143,30 +172,55 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
 app.add_middleware(UserLimit)
 
 
-async def get_library(request: Request) -> Library:
-    library = await request.app.state.library.get()
+def unavailable() -> HTTPException:
+    return HTTPException(
+        503,
+        "The music library is unavailable. Try again later.",
+        headers={"Retry-After": "60", "Cache-Control": "no-store"},
+    )
+
+
+async def get_library(request: Request, channel: str | None) -> Library:
+    caches = request.app.state.libraries
+    if not caches:
+        raise unavailable()
+    if CHANNELS and channel is not None and channel not in caches:
+        raise HTTPException(404, "unknown channel")
+    cache = caches[channel] if CHANNELS and channel is not None else next(iter(caches.values()))
+    library = await cache.get()
     if library is None:
-        raise HTTPException(
-            503,
-            "The music library is unavailable. Try again later.",
-            headers={"Retry-After": "60", "Cache-Control": "no-store"},
-        )
+        raise unavailable()
+    if channel is not None and library.channel != channel:
+        raise HTTPException(404, "unknown channel")
     return library
 
 
-async def get_track(request: Request, tid: int) -> PublishedTrack:
-    library = await get_library(request)
+async def get_track(request: Request, tid: int, channel: str | None) -> PublishedTrack:
+    library = await get_library(request, channel)
     track = library.tracks.get(tid)
     if track is None:
         raise HTTPException(404, "unknown track")
     return track
 
 
-@app.get("/api/tracks", response_model=list[Track])
-async def list_tracks(request: Request, response: Response):
-    library = await get_library(request)
+@app.get("/api/tracks", response_model=list[ChannelTrack])
+async def list_tracks(request: Request, response: Response, channel: str | None = None):
+    if channel is not None:
+        libraries = [await get_library(request, channel)]
+    else:
+        results = await asyncio.gather(*(cache.get() for cache in request.app.state.libraries.values()))
+        libraries = [library for library in results if library is not None]
+        if not libraries:
+            raise unavailable()
+        missing = [channel for channel, library in zip(CHANNELS, results) if library is None]
+        if missing:
+            response.headers["X-Unavailable-Channels"] = ",".join(missing)
     response.headers["Cache-Control"] = "no-store"
-    return sorted(library.tracks.values(), key=lambda track: track.id, reverse=True)
+    items = [
+        {**track.model_dump(), "channel": library.channel}
+        for library in libraries for track in library.tracks.values()
+    ]
+    return sorted(items, key=lambda track: track["date"], reverse=True)
 
 
 def media_redirect(url: AnyHttpUrl, *, download: bool = False) -> RedirectResponse:
@@ -180,22 +234,22 @@ def media_redirect(url: AnyHttpUrl, *, download: bool = False) -> RedirectRespon
 
 @app.head("/api/stream/{tid}", include_in_schema=False)
 @app.get("/api/stream/{tid}")
-async def stream(request: Request, tid: int):
-    track = await get_track(request, tid)
+async def stream(request: Request, tid: int, channel: str | None = None):
+    track = await get_track(request, tid, channel)
     return media_redirect(track.audio_url)
 
 
 @app.head("/api/download/{tid}", include_in_schema=False)
 @app.get("/api/download/{tid}")
-async def download(request: Request, tid: int):
-    track = await get_track(request, tid)
+async def download(request: Request, tid: int, channel: str | None = None):
+    track = await get_track(request, tid, channel)
     return media_redirect(track.audio_url, download=True)
 
 
 @app.head("/api/cover/{tid}", include_in_schema=False)
 @app.get("/api/cover/{tid}")
-async def cover(request: Request, tid: int):
-    track = await get_track(request, tid)
+async def cover(request: Request, tid: int, channel: str | None = None):
+    track = await get_track(request, tid, channel)
     if track.cover_url is None:
         raise HTTPException(404, "no cover for this track")
     return media_redirect(track.cover_url)
@@ -203,18 +257,24 @@ async def cover(request: Request, tid: int):
 
 @app.head("/api/download-all", include_in_schema=False)
 @app.get("/api/download-all")
-async def download_all(request: Request):
-    library = await get_library(request)
+async def download_all(request: Request, channel: str | None = None):
+    library = await get_library(request, channel)
     return media_redirect(library.archive_url, download=True)
 
 
 @app.get("/", include_in_schema=False)
 async def index(request: Request):
-    library = await request.app.state.library.get()
+    channels = [{"id": name, "title": ""} for name in CHANNELS]
+    legacy = LEGACY_CHANNEL
+    if not CHANNELS and LIBRARY_URL:
+        library = await request.app.state.libraries[None].get()
+        if library:
+            legacy = library.channel
+            channels = [{"id": legacy, "title": library.channel_title}]
     cfg = {
         "name": SITE_NAME,
-        "channel": library.channel if library else "",
-        "channelTitle": library.channel_title if library else "",
+        "channels": channels,
+        "legacyChannel": legacy,
         "theme": DEFAULT_THEME,
         "footerText": FOOTER_TEXT,
         "footerLinks": parse_links(FOOTER_LINKS),
