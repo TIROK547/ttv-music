@@ -19,6 +19,7 @@ class ChannelTrack(Track):
 class PublishedTrack(Track):
     audio_url: AnyHttpUrl
     cover_url: AnyHttpUrl | None = None
+    cover_version: int = 0
 
 
 class Library(BaseModel):

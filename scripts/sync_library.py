@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import io
 import json
 import mimetypes
 import os
@@ -20,16 +21,19 @@ from uuid import uuid4
 import boto3
 from boto3.s3.transfer import TransferConfig
 from botocore.config import Config
+from mutagen import File, MutagenError
 from pydantic import AnyHttpUrl
 from telethon import TelegramClient, errors
 from telethon.sessions import StringSession
 from telethon.tl.types import Channel, InputMessagesFilterMusic, Message
 
+from cover_art import embedded_cover, read_embedded_cover, thumbnail_edge
 from library import Library, PublishedTrack
-from media_duration import read_duration
+from media_duration import duration_of, read_duration
 
 PART_SIZE = 32 * 1024 * 1024
 MEDIA_CACHE = "public, max-age=2592000, immutable"
+COVER_VERSION = 2
 TELEGRAM_DOWNLOAD_IDLE_TIMEOUT = 90
 TELEGRAM_PROGRESS_INTERVAL = 15
 
@@ -87,6 +91,15 @@ class S3Bucket:
 
     def read_object(self, key: str):
         return self.client.get_object(Bucket=self.name, Key=key)["Body"]
+
+    def read_range(self, key: str, offset: int, length: int) -> bytes:
+        result = self.client.get_object(
+            Bucket=self.name, Key=key, Range=f"bytes={offset}-{offset + length - 1}",
+        )
+        with closing(result["Body"]) as body:
+            if not result.get("ContentRange", "").startswith(f"bytes {offset}-"):
+                raise RuntimeError(f"S3 did not honor the range request for {key}")
+            return body.read(length)
 
     def read_index(self, key: str) -> Library:
         with closing(self.read_object(key)) as body:
@@ -213,6 +226,24 @@ async def publish_track(
     if not duration and previous and str(previous.audio_url) == audio_url:
         duration = previous.duration
     stored_audio = existing.get(audio_path)
+    thumbs = message.document.thumbs
+    embedded_path = f"{base}/cover-v{COVER_VERSION}.jpg"
+    cover_url = storage.url(embedded_path) if embedded_path in existing else None
+    has_cover_result = cover_url is not None
+    if (
+        not has_cover_result
+        and previous
+        and previous.cover_version == COVER_VERSION
+        and str(previous.audio_url) == audio_url
+    ):
+        if previous.cover_url and storage.key(previous.cover_url) in existing:
+            cover_url = str(previous.cover_url)
+            has_cover_result = True
+        elif previous.cover_url is None and not thumbs:
+            has_cover_result = True
+
+    minimum_cover_edge = thumbnail_edge(thumbs)
+    embedded = None
     if stored_audio is None:
         local = workspace / f"{message.id}.audio"
         saved = await download_telegram_media(tg, message, local)
@@ -223,24 +254,31 @@ async def publish_track(
             raise RuntimeError(f"Incomplete Telegram download for track {message.id}")
         if not duration:
             duration = await asyncio.to_thread(read_duration, local)
+        if not has_cover_result:
+            embedded = await asyncio.to_thread(read_embedded_cover, local, minimum_cover_edge)
         content_type = file.mime_type or mimetypes.guess_type(filename)[0] or "audio/mpeg"
         print(f"Uploading track {message.id} to S3 ({size:,} bytes)", flush=True)
         await asyncio.to_thread(storage.upload_file, audio_path, local, content_type, filename)
     else:
         size = stored_audio.size
-        if not duration:
-            duration = await asyncio.to_thread(probe_stored_duration, storage, audio_path, workspace)
+        if not duration or not has_cover_result:
+            duration, embedded = await asyncio.to_thread(
+                inspect_stored_audio, storage, audio_path, size, duration,
+                None if has_cover_result else minimum_cover_edge,
+            )
 
-    cover_url = None
-    if message.document.thumbs:
-        cover_path = f"{base}/cover.jpg"
-        if cover_path in existing:
-            cover_url = storage.url(cover_path)
+    if embedded:
+        await asyncio.to_thread(storage.upload_bytes, embedded_path, embedded, "image/jpeg")
+        cover_url = storage.url(embedded_path)
+    elif not has_cover_result and thumbs:
+        thumbnail_path = f"{base}/cover.jpg"
+        if thumbnail_path in existing:
+            cover_url = storage.url(thumbnail_path)
         else:
             thumbnail = await download_telegram_media(tg, message)
             if isinstance(thumbnail, bytes) and thumbnail:
-                await asyncio.to_thread(storage.upload_bytes, cover_path, thumbnail, "image/jpeg")
-                cover_url = storage.url(cover_path)
+                await asyncio.to_thread(storage.upload_bytes, thumbnail_path, thumbnail, "image/jpeg")
+                cover_url = storage.url(thumbnail_path)
 
     return PublishedTrack(
         id=message.id,
@@ -252,18 +290,59 @@ async def publish_track(
         date=message.date.isoformat(),
         cover=cover_url is not None,
         cover_url=cover_url,
+        cover_version=COVER_VERSION,
         audio_url=audio_url,
     )
 
 
-def probe_stored_duration(storage: S3Bucket, key: str, workspace: Path) -> float:
-    probe = workspace / "duration-probe.audio"
-    try:
-        with closing(storage.read_object(key)) as source, probe.open("wb") as target:
-            shutil.copyfileobj(source, target, length=1024 * 1024)
-        return read_duration(probe)
-    finally:
-        probe.unlink(missing_ok=True)
+class StoredAudio(io.RawIOBase):
+    def __init__(self, storage: S3Bucket, key: str, size: int):
+        self.storage = storage
+        self.key = key
+        self.size = size
+        self.position = 0
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def tell(self):
+        return self.position
+
+    def seek(self, offset, whence=io.SEEK_SET):
+        if whence not in (io.SEEK_SET, io.SEEK_CUR, io.SEEK_END):
+            raise ValueError("invalid seek origin")
+        position = (0, self.position, self.size)[whence] + offset
+        if position < 0:
+            raise OSError("negative seek position")
+        self.position = position
+        return position
+
+    def readinto(self, buffer):
+        length = min(len(buffer), self.size - self.position)
+        if length <= 0:
+            return 0
+        data = self.storage.read_range(self.key, self.position, length)
+        if len(data) != length:
+            raise EOFError(f"Incomplete S3 range for {self.key}")
+        buffer[:length] = data
+        self.position += length
+        return length
+
+
+def inspect_stored_audio(
+    storage: S3Bucket, key: str, size: int, duration: float, minimum_cover_edge: int | None,
+) -> tuple[float, bytes | None]:
+    # Metadata tags can be near either end of the file. Read only the blocks Mutagen needs.
+    with io.BufferedReader(StoredAudio(storage, key, size), buffer_size=64 * 1024) as source:
+        try:
+            audio = File(source, filename=key)
+        except (MutagenError, OSError):
+            return duration, None
+        cover = embedded_cover(audio, minimum_cover_edge) if minimum_cover_edge is not None else None
+        return duration or duration_of(audio), cover
 
 
 def publish_archive(

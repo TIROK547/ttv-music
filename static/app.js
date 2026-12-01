@@ -235,7 +235,8 @@ function terminalArt() {
 }
 
 const fallbackArt = (t) => S.theme === "terminal" ? terminalArt() : genArt(t);
-const coverSrc = (t) => t.cover ? mediaUrl("cover", t.id) : genArt(t);
+const coverUrl = (t) => mediaUrl("cover", t.id) + "&v=2";
+const coverSrc = (t) => t.cover ? coverUrl(t) : genArt(t);
 
 /* ---------- audio graph ---------- */
 let ctx, an, fd, td;
@@ -418,7 +419,7 @@ function toggle() {
 
 /* ---------- list ---------- */
 function thumbnail(t, playable = false) {
-  const image = t.cover ? `<img loading="lazy" src="${mediaUrl("cover", t.id)}" alt="">` : "";
+  const image = t.cover ? `<img loading="lazy" src="${coverUrl(t)}" alt="">` : "";
   return `<span class="th" aria-hidden="true">${ic("note")}${image}${playable ? `<span class="tile-play">${ic("play")}</span>` : ""}</span>`;
 }
 
