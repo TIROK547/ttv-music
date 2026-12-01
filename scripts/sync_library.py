@@ -26,6 +26,7 @@ from telethon.sessions import StringSession
 from telethon.tl.types import Channel, InputMessagesFilterMusic, Message
 
 from library import Library, PublishedTrack
+from media_duration import read_duration
 
 PART_SIZE = 32 * 1024 * 1024
 MEDIA_CACHE = "public, max-age=2592000, immutable"
@@ -198,6 +199,7 @@ async def publish_track(
     existing: dict[str, StoredObject],
     prefix: str,
     workspace: Path,
+    previous: PublishedTrack | None,
 ) -> PublishedTrack:
     file = message.file
     ext = file.ext if re.fullmatch(r"\.[A-Za-z0-9]{1,12}", file.ext or "") else ".mp3"
@@ -206,6 +208,10 @@ async def publish_track(
     filename = track_filename(title, artist, ext)
     base = f"{prefix}/tracks/{message.id}-{message.document.id}"
     audio_path = f"{base}/audio/{filename}"
+    audio_url = storage.url(audio_path)
+    duration = file.duration or 0
+    if not duration and previous and str(previous.audio_url) == audio_url:
+        duration = previous.duration
     stored_audio = existing.get(audio_path)
     if stored_audio is None:
         local = workspace / f"{message.id}.audio"
@@ -215,11 +221,15 @@ async def publish_track(
         size = local.stat().st_size
         if not size or (file.size and size != file.size):
             raise RuntimeError(f"Incomplete Telegram download for track {message.id}")
+        if not duration:
+            duration = await asyncio.to_thread(read_duration, local)
         content_type = file.mime_type or mimetypes.guess_type(filename)[0] or "audio/mpeg"
         print(f"Uploading track {message.id} to S3 ({size:,} bytes)", flush=True)
         await asyncio.to_thread(storage.upload_file, audio_path, local, content_type, filename)
     else:
         size = stored_audio.size
+        if not duration:
+            duration = await asyncio.to_thread(probe_stored_duration, storage, audio_path, workspace)
 
     cover_url = None
     if message.document.thumbs:
@@ -238,12 +248,22 @@ async def publish_track(
         artist=artist,
         ext=ext,
         size=size,
-        duration=file.duration or 0,
+        duration=duration,
         date=message.date.isoformat(),
         cover=cover_url is not None,
         cover_url=cover_url,
-        audio_url=storage.url(audio_path),
+        audio_url=audio_url,
     )
+
+
+def probe_stored_duration(storage: S3Bucket, key: str, workspace: Path) -> float:
+    probe = workspace / "duration-probe.audio"
+    try:
+        with closing(storage.read_object(key)) as source, probe.open("wb") as target:
+            shutil.copyfileobj(source, target, length=1024 * 1024)
+        return read_duration(probe)
+    finally:
+        probe.unlink(missing_ok=True)
 
 
 def publish_archive(
@@ -309,7 +329,10 @@ async def sync_library(tg: TelegramClient, storage: S3Bucket, channel: str, work
     tracks = {}
     async for message in tg.iter_messages(entity, filter=InputMessagesFilterMusic):
         if message.file and message.document:
-            tracks[message.id] = await publish_track(tg, message, storage, existing, prefix, workspace)
+            tracks[message.id] = await publish_track(
+                tg, message, storage, existing, prefix, workspace,
+                previous.tracks.get(message.id) if previous else None,
+            )
     archive_url = await asyncio.to_thread(publish_archive, storage, tracks, existing, prefix, channel, workspace)
     library = Library(
         channel=channel, channel_title=entity.title, tracks=tracks, archive_url=archive_url,
