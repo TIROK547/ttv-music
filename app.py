@@ -50,7 +50,7 @@ SITE_NAME = os.getenv("SITE_NAME", "").strip()
 if not SITE_NAME or SITE_NAME.casefold() == "tirok music":
     SITE_NAME = "TTV Music"
 DEFAULT_THEME = os.getenv("DEFAULT_THEME", "terminal").strip().lower()
-if DEFAULT_THEME not in ("terminal", "spotify", "cyberpunk", "study"):
+if DEFAULT_THEME not in ("terminal", "spotify", "cyberpunk", "study", "arcade"):
     DEFAULT_THEME = "terminal"
 FOOTER_TEXT = os.getenv("FOOTER_TEXT", "").strip()
 FOOTER_LINKS = os.getenv("FOOTER_LINKS", "")  # "Label|https://url,Label 2|https://url2"

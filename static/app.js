@@ -31,10 +31,11 @@ const MONO = 'ui-monospace,Menlo,Consolas,"Courier New",monospace';
 
 /* ---------- themes ---------- */
 const TH = {
-  terminal: { viz: ["ascii", "scope", "off"], band: 0.74 },
+  terminal: { viz: ["ascii", "scope", "off"], band: 0.74, pixelArt: true },
   spotify: { viz: ["bars", "off"], band: 0.89 },
   cyberpunk: { viz: ["ring", "bars", "wave", "off"], city: true },
   study: { viz: ["calm", "off"] },
+  arcade: { viz: ["ascii", "scope", "off"], band: 0.82, pixelArt: true },
 };
 const THEMES = Object.keys(TH);
 
@@ -155,7 +156,7 @@ function setTheme(n) {
   S.viz = 0;
   LS.set("theme", n);
   document.documentElement.dataset.theme = n;
-  if (n === "terminal") $("#idle-art").src = terminalArt();
+  if (TH[n].pixelArt) $("#idle-art").src = pixelArt();
   if (currentTrack) {
     for (const img of $$("[data-fallback]")) img.src = fallbackArt(currentTrack);
   }
@@ -203,7 +204,7 @@ function genArt(t) {
   return (artCache[t.id] = c.toDataURL("image/jpeg", 0.8));
 }
 let sunset;
-function terminalArt() {
+function pixelArt() {
   if (sunset) return sunset;
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 40;
@@ -237,7 +238,7 @@ function terminalArt() {
   return (sunset = canvas.toDataURL());
 }
 
-const fallbackArt = (t) => S.theme === "terminal" ? terminalArt() : genArt(t);
+const fallbackArt = (t) => TH[S.theme].pixelArt ? pixelArt() : genArt(t);
 const coverUrl = (t) => mediaUrl("cover", t.id) + "&v=2";
 const coverSrc = (t) => t.cover ? coverUrl(t) : genArt(t);
 
@@ -385,6 +386,7 @@ async function startCrossfade(outgoing) {
   transition.cleanup = setTimeout(finishFade, seconds * 1000);
 }
 function deck(t) {
+  const trackChanged = currentTrack?.id !== t.id;
   currentTrack = t;
   document.body.classList.toggle("shared-is-current", t.id === sharedKey);
   const artist = t.artist || "Unknown artist";
@@ -404,6 +406,13 @@ function deck(t) {
   $("#du").textContent = durationLabel(au.duration > 0 && Number.isFinite(au.duration) ? au.duration : durationOf(t));
   $("#src").innerHTML = channelLink(t.channel, false);
   document.title = t.title + " · " + CFG.name;
+  if (trackChanged && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    for (const element of [$(".now-details"), $(".dock-meta")]) {
+      element.getAnimations().forEach((animation) => animation.cancel());
+      element.animate([{ opacity: 0.45, translate: "0 4px" }, { opacity: 1, translate: "0 0" }],
+        { duration: 180, easing: "ease-out" });
+    }
+  }
   const previous = $("#list .cur");
   if (previous) {
     previous.classList.remove("cur");
