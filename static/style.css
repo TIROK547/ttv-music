@@ -409,3 +409,56 @@ input[type="range"] { margin: 0; min-width: 0; min-height: 24px; accent-color: v
   .now-panel .up-next { display: none; }
   html { scroll-padding-top: 104px; }
 }
+
+.profile-totals {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 18px 0;
+  margin: 0 0 22px;
+  border-block: 1px solid var(--line);
+}
+.profile-totals > div { padding: 0 16px; }
+.profile-totals > div:first-child { padding-left: 0; }
+.profile-totals > div + div { border-left: 1px solid var(--line); }
+.profile-totals dt { color: var(--dim); font-size: .83rem; }
+.profile-totals dd {
+  margin: 6px 0 0;
+  font: 720 clamp(23px, 3.2vw, 39px)/1.1 var(--head);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.04em;
+  overflow-wrap: anywhere;
+}
+.profile-charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.profile-charts section { padding: 17px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); min-width: 0; }
+.profile-charts h2, .session-history h2 { margin-bottom: 15px; }
+#top-empty, #sessions-empty { color: var(--dim); }
+.week-chart, .top-tracks { padding: 0; margin: 0; list-style: none; }
+.week-chart {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
+  color: var(--dim);
+  text-align: center;
+  font-size: .72rem;
+  font-variant-numeric: tabular-nums;
+}
+.week-chart li { display: grid; justify-items: center; gap: 5px; }
+.chart-value { color: var(--tx); letter-spacing: -.035em; font-size: clamp(.62rem, 1vw, .8rem); }
+.chart-column { width: 75%; height: 110px; display: flex; align-items: end; border-bottom: 1px solid var(--line); }
+.chart-column i { width: 100%; height: var(--value); border-radius: 3px 3px 0 0; background: var(--a); }
+.top-tracks li + li { margin-top: 12px; }
+.top-tracks li > div, #session-list li { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+.top-tracks strong { overflow-wrap: anywhere; min-width: 0; }
+.top-tracks li span, #session-list li > span { flex: none; font-variant-numeric: tabular-nums; }
+.top-tracks p, #session-list li div > span { color: var(--dim); font-size: .81rem; display: block; overflow-wrap: anywhere; }
+.track-meter { display: block; margin-top: 5px; height: 4px; background: var(--line); border-radius: 5px; }
+.track-meter i { display: block; width: var(--value); height: 100%; background: var(--a); border-radius: inherit; }
+.session-history { margin-top: 25px; }
+#session-list li { padding: 9px 0; border-top: 1px solid var(--line); }
+
+@media (max-width: 860px) {
+  .profile-charts { grid-template-columns: 1fr; }
+}
+@media (max-width: 440px) {
+  .profile-totals > div { padding-inline: 8px; }
+}

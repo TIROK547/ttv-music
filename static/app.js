@@ -42,6 +42,7 @@ const THEMES = Object.keys(TH);
 const IC = {
   note: ["M9 18V5l12-2v13M9 18a3 2 0 1 1-6 0 3 2 0 1 1 6 0m12-2a3 2 0 1 1-6 0 3 2 0 1 1 6 0"],
   library: ["M3 7h18v13H3zM5 4h14M9 12h6"],
+  profile: ["M4 21a8 8 0 0 1 16 0M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0"],
   settings: ["M4 6h16M4 12h16M4 18h16M8 3v6m8 0v6m-6 0v6"],
   telegram: ["M3 11 21 4l-4 16-6-5-3 3v-6l9-5"],
   search: ["M21 21l-5-5m2-5a7 7 0 1 1-14 0 7 7 0 1 1 14 0"],
@@ -238,6 +239,8 @@ function unlock() {
 function play(id, fromHist) {
   const t = byId(id);
   if (!t) return;
+  stopListening(au);
+  playCounted = false;
   initAudio();
   unlock();
   if (ctx && ctx.state === "suspended") ctx.resume();
@@ -520,12 +523,24 @@ A.forEach((a) => {
     $("#pp").setAttribute("aria-label", "Pause");
   });
   a.onpause = g(() => {
+    stopListening(a);
     document.body.classList.remove("playing");
     $("#pp").innerHTML = ic("play");
     $("#pp").setAttribute("aria-label", "Play");
   });
-  a.onwaiting = g(() => $("#pp").classList.add("buf"));
-  a.onplaying = a.oncanplay = g(() => $("#pp").classList.remove("buf"));
+  a.onwaiting = g(() => {
+    stopListening(a);
+    $("#pp").classList.add("buf");
+  });
+  a.oncanplay = g(() => $("#pp").classList.remove("buf"));
+  a.onplaying = g(() => {
+    startSample(a);
+    a.oncanplay();
+  });
+  a.onseeking = g(() => { sample = null; });
+  a.onseeked = g(() => {
+    if (!a.paused && a.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) startSample(a);
+  });
   const updateDuration = g(() => {
     const t = byId(cur);
     if (!t) return;
@@ -544,8 +559,16 @@ A.forEach((a) => {
     $("#pp").classList.remove("buf");
     toast("Could not load this track");
   });
-  a.onended = g(() => (S.rep ? ((a.currentTime = 0), a.play()) : step(1)));
+  a.onended = g(() => {
+    stopListening(a);
+    if (S.rep) {
+      playCounted = false;
+      a.currentTime = 0;
+      a.play().catch(() => {});
+    } else step(1);
+  });
   a.ontimeupdate = g(() => {
+    recordListening(a);
     if (!drag) {
       const v = Number.isFinite(a.duration) && a.duration > 0 ? (a.currentTime / a.duration) * 1000 : 0;
       $("#seek").value = v;
@@ -629,7 +652,7 @@ addEventListener("keydown", (e) => {
     toast("Theme: " + S.theme);
   } else if (e.key === "/") {
     e.preventDefault();
-    if (location.hash === "#settings") {
+    if ($("#page-library").hidden) {
       addEventListener("hashchange", () => $("#q").focus(), { once: true });
       location.hash = "library";
     } else $("#q").focus();
@@ -1053,8 +1076,145 @@ async function load(poll) {
   }
 }
 
+/* ---------- listening profile ---------- */
+const sessionId = (() => {
+  const id = Date.now().toString(36) + "-" + crypto.getRandomValues(new Uint32Array(2)).join("-");
+  try {
+    const reload = performance.getEntriesByType("navigation")[0]?.type === "reload";
+    const saved = reload && sessionStorage.getItem("tw_active_session");
+    sessionStorage.setItem("tw_active_session", saved || id);
+    return saved || id;
+  } catch {
+    return id;
+  }
+})();
+const sessionKey = "listening_" + sessionId;
+const listening = LS.get(sessionKey, { started: Date.now(), seconds: 0, days: {}, tracks: {} });
+let sample = null, playCounted = false, dirty = false, lastSave = 0, lastProfileRender = 0;
+const dayKey = (date) => [date.getFullYear(), date.getMonth() + 1, date.getDate()].join("-");
+
+function startSample(a) {
+  sample = { position: a.currentTime, time: performance.now() };
+}
+
+function recordListening(a) {
+  if (!sample || a.seeking) return;
+  const previous = sample;
+  startSample(a);
+  const elapsed = (sample.time - previous.time) / 1000;
+  const advanced = (sample.position - previous.position) / a.playbackRate;
+  if (advanced <= 0 || !Number.isFinite(advanced) || advanced > elapsed + .35) return;
+  const track = byId(cur);
+  if (!track) return;
+  const date = new Date();
+  const day = dayKey(date);
+  const item = listening.tracks[track.id] ??= {
+    title: track.title, artist: track.artist, seconds: 0, plays: 0,
+  };
+  if (!listening.seconds) listening.started = date.getTime();
+  listening.seconds += advanced;
+  listening.days[day] = (listening.days[day] || 0) + advanced;
+  item.seconds += advanced;
+  if (!playCounted) item.plays++;
+  playCounted = true;
+  dirty = true;
+  if (sample.time - lastSave >= 4000) saveListening();
+  if (!$("#page-profile").hidden && sample.time - lastProfileRender >= 1000) renderProfile();
+}
+
+function saveListening() {
+  if (!dirty) return;
+  LS.set(sessionKey, listening);
+  dirty = false;
+  lastSave = performance.now();
+}
+
+function stopListening(a) {
+  recordListening(a);
+  sample = null;
+  saveListening();
+}
+
+addEventListener("pagehide", saveListening);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) saveListening();
+});
+addEventListener("storage", (event) => {
+  if (event.key?.startsWith("tw_listening_") && !$("#page-profile").hidden) renderProfile();
+});
+
+function listeningSessions() {
+  const sessions = new Map([[sessionKey, listening]]);
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith("tw_listening_")) continue;
+      const name = key.slice(3);
+      if (sessions.has(name)) continue;
+      const session = LS.get(name, null);
+      if (session?.seconds > 0) sessions.set(name, session);
+    }
+  } catch {}
+  return [...sessions].filter(([, session]) => session.seconds > 0)
+    .sort(([, a], [, b]) => b.started - a.started);
+}
+
+function renderProfile() {
+  lastProfileRender = performance.now();
+  const sessions = listeningSessions();
+  const days = new Map(), tracks = new Map();
+  let total = 0;
+  for (const [, session] of sessions) {
+    total += session.seconds;
+    for (const [day, seconds] of Object.entries(session.days)) {
+      days.set(day, (days.get(day) || 0) + seconds);
+    }
+    for (const [id, track] of Object.entries(session.tracks)) {
+      if (!tracks.has(id)) tracks.set(id, { ...track, seconds: 0, plays: 0 });
+      const item = tracks.get(id);
+      item.seconds += track.seconds;
+      item.plays += track.plays;
+    }
+  }
+  $("#session-time").textContent = fmt(listening.seconds);
+  $("#total-time").textContent = fmt(total);
+  $("#total-tracks").textContent = tracks.size.toLocaleString();
+  const today = new Date();
+  const week = Array.from({ length: 7 }, (_, index) => {
+    const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6 + index);
+    return { date, seconds: days.get(dayKey(date)) || 0 };
+  });
+  const peak = Math.max(1, ...week.map((day) => day.seconds));
+  const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
+  const fullDay = new Intl.DateTimeFormat(undefined, { dateStyle: "long" });
+  $("#week-chart").innerHTML = week.map(({ date, seconds }) => `
+    <li title="${esc(fullDay.format(date))} · ${fmt(seconds)}">
+      <span class="chart-value">${fmt(seconds)}</span>
+      <span class="chart-column" aria-hidden="true"><i style="--value:${seconds / peak * 100}%"></i></span>
+      <span>${esc(weekday.format(date))}</span>
+    </li>`).join("");
+
+  const top = [...tracks.values()].sort((a, b) => b.seconds - a.seconds).slice(0, 5);
+  $("#top-empty").hidden = !!top.length;
+  $("#top-tracks").innerHTML = top.map((track) => `
+    <li>
+      <div><strong dir="auto">${esc(track.title)}</strong><span>${fmt(track.seconds)}</span></div>
+      <p dir="auto">${esc(track.artist || "Unknown artist")} · ${track.plays} ${track.plays === 1 ? "play" : "plays"}</p>
+      <span class="track-meter" aria-hidden="true"><i style="--value:${track.seconds / top[0].seconds * 100}%"></i></span>
+    </li>`).join("");
+
+  const stamp = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+  $("#sessions-empty").hidden = !!sessions.length;
+  $("#session-list").innerHTML = sessions.map(([key, session]) => {
+    const count = Object.keys(session.tracks).length;
+    return `<li><div><strong>${esc(stamp.format(session.started))}</strong>
+      <span>${count} ${count === 1 ? "track" : "tracks"}${key === sessionKey ? " · Current session" : ""}</span></div>
+      <span>${fmt(session.seconds)}</span></li>`;
+  }).join("");
+}
+
 function showPage(focus = false) {
-  const page = location.hash === "#settings" ? "settings" : "library";
+  const requested = location.hash.slice(1);
+  const page = ["settings", "profile"].includes(requested) ? requested : "library";
   for (const link of $$(".navigation a")) {
     if (link.hash === "#" + page) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -1062,6 +1222,7 @@ function showPage(focus = false) {
   for (const section of $$("main > [id^=page-]")) {
     section.hidden = section.id !== "page-" + page;
   }
+  if (page === "profile") renderProfile();
   if (focus) {
     window.scrollTo(0, 0);
     $(`#${page}-title`).focus({ preventScroll: true });

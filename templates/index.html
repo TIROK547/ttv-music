@@ -26,6 +26,7 @@
         <a class="brand" href="#library"><span data-ic="note"></span>{{SITE_NAME}}</a>
         <nav class="navigation" aria-label="Main">
           <a href="#library" aria-current="page"><span data-ic="library"></span>Library</a>
+          <a href="#profile"><span data-ic="profile"></span>Profile</a>
           <a href="#settings"><span data-ic="settings"></span>Settings</a>
         </nav>
         <div class="channel-rail">
@@ -83,6 +84,34 @@
             <div class="up-next" id="up-next" hidden><h3>Up next</h3><div id="nxt"></div></div>
           </section>
         </div>
+
+        <section class="subpage" id="page-profile" aria-labelledby="profile-title" hidden>
+          <header class="page-head"><div>
+            <h1 id="profile-title" tabindex="-1">Listening profile</h1>
+            <p>Playback history is saved in this browser.</p>
+          </div></header>
+          <dl class="profile-totals">
+            <div><dt>This session</dt><dd id="session-time">0:00</dd></div>
+            <div><dt>Total listening time</dt><dd id="total-time">0:00</dd></div>
+            <div><dt>Tracks played</dt><dd id="total-tracks">0</dd></div>
+          </dl>
+          <div class="profile-charts">
+            <section aria-labelledby="week-title">
+              <h2 id="week-title">Last 7 days</h2>
+              <ol class="week-chart" id="week-chart"></ol>
+            </section>
+            <section aria-labelledby="top-title">
+              <h2 id="top-title">Most listened</h2>
+              <p id="top-empty">Play a track to start building your history.</p>
+              <ol class="top-tracks" id="top-tracks"></ol>
+            </section>
+          </div>
+          <section class="session-history" aria-labelledby="sessions-title">
+            <h2 id="sessions-title">Listening sessions</h2>
+            <p id="sessions-empty">Your sessions will appear here after you play music.</p>
+            <ul id="session-list"></ul>
+          </section>
+        </section>
 
         <section class="subpage" id="page-settings" aria-labelledby="settings-title" hidden>
           <header class="page-head"><div><h1 id="settings-title" tabindex="-1">Settings</h1></div></header>
