@@ -18,8 +18,8 @@ const LS = {
 const CFG = Object.assign(
   {
     name: "TTV Music",
-    channel: "",
-    channelTitle: "",
+    channels: [],
+    legacyChannel: "",
     theme: "terminal",
     footerText: "",
     footerLinks: [],
@@ -30,25 +30,21 @@ const REDUCED = matchMedia("(prefers-reduced-motion:reduce)").matches;
 const MONO = 'ui-monospace,Menlo,Consolas,"Courier New",monospace';
 
 /* ---------- themes ---------- */
-const SLUG =
-  CFG.name
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, "-")
-    .replace(/^-+|-+$/g, "") || "music";
 const TH = {
-  terminal: { h1: SLUG + ":~$", viz: ["ascii", "scope", "off"], band: 0.74 },
-  spotify: { h1: CFG.name, viz: ["bars", "off"], band: 0.89 },
-  cyberpunk: {
-    h1: CFG.name.toUpperCase().replace(/\s+/g, "//"),
-    viz: ["ring", "bars", "wave", "off"],
-    city: true,
-  },
-  study: { h1: CFG.name, viz: ["calm", "off"] },
+  terminal: { viz: ["ascii", "scope", "off"], band: 0.74 },
+  spotify: { viz: ["bars", "off"], band: 0.89 },
+  cyberpunk: { viz: ["ring", "bars", "wave", "off"], city: true },
+  study: { viz: ["calm", "off"] },
 };
 const THEMES = Object.keys(TH);
 
 /* ---------- icons ---------- */
 const IC = {
+  note: ["M9 18V5l12-2v13M9 18a3 2 0 1 1-6 0 3 2 0 1 1 6 0m12-2a3 2 0 1 1-6 0 3 2 0 1 1 6 0"],
+  library: ["M3 7h18v13H3zM5 4h14M9 12h6"],
+  settings: ["M4 6h16M4 12h16M4 18h16M8 3v6m8 0v6m-6 0v6"],
+  telegram: ["M3 11 21 4l-4 16-6-5-3 3v-6l9-5"],
+  search: ["M21 21l-5-5m2-5a7 7 0 1 1-14 0 7 7 0 1 1 14 0"],
   play: ["M8 5v14l11-7z", 1],
   pause: ["M6 5h4v14H6zM14 5h4v14h-4z", 1],
   prev: ["M6 5h2v14H6zM20 5v14L9 12z", 1],
@@ -94,7 +90,23 @@ const S = {
   sort: LS.get("sort", "new"),
   favOnly: false,
 };
+let legacyChannel = CFG.legacyChannel;
+const channels = new Map(CFG.channels.map(({ id, title }) => [id, title]));
+let selected = LS.get("channels", null);
 const favs = new Set(LS.get("favs", []));
+const knownDurations = LS.get("durations", {});
+const activeChannels = () => {
+  const available = [...channels.keys()];
+  const matches = selected?.filter((id) => channels.has(id));
+  return matches?.length ? matches : available;
+};
+const trackKey = (t) => t.channel + ":" + t.id;
+const mediaUrl = (kind, key) => {
+  const [channel, id] = key.split(":");
+  return `/api/${kind}/${id}?channel=${encodeURIComponent(channel)}`;
+};
+const durationOf = (t) => t?.duration > 0 ? t.duration : knownDurations[t?.id] || 0;
+const durationLabel = (duration) => Number.isFinite(duration) && duration > 0 ? fmt(duration) : "—";
 let T = [],
   V = [],
   cur = null,
@@ -103,7 +115,7 @@ let T = [],
   E = 0;
 const byId = (id) => T.find((t) => t.id === id);
 const fmt = (s) => {
-  s = Math.floor(s || 0);
+  s = Math.floor(Number.isFinite(s) && s > 0 ? s : 0);
   const h = Math.floor(s / 3600),
     m = Math.floor((s % 3600) / 60);
   return (
@@ -117,7 +129,6 @@ const esc = (s) =>
     /[&<>"]/g,
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c],
   );
-const pct = (el, v) => el.style.setProperty("--p", v + "%");
 let tt;
 const toast = (m) => {
   const t = $("#toast");
@@ -131,14 +142,11 @@ const toast = (m) => {
 let CA = "255,176,0",
   CB = "255,208,90";
 function setTheme(n) {
-  if (!TH[n]) n = TH[CFG.theme] ? CFG.theme : "terminal";
+  if (!THEMES.includes(n)) n = THEMES.includes(CFG.theme) ? CFG.theme : "terminal";
   S.theme = n;
   S.viz = 0;
   LS.set("theme", n);
   document.documentElement.dataset.theme = n;
-  const h = $("#h1");
-  h.textContent = TH[n].h1;
-  h.dataset.t = TH[n].h1;
   const cs = getComputedStyle(document.documentElement);
   CA = cs.getPropertyValue("--a-rgb").trim();
   CB = cs.getPropertyValue("--b-rgb").trim();
@@ -160,9 +168,10 @@ function genArt(t) {
   const c = document.createElement("canvas");
   c.width = c.height = 256;
   const x = c.getContext("2d");
-  let s = (t.id * 2654435761) >>> 0;
+  let s = 0;
+  for (const ch of t.id) s = (31 * s + ch.charCodeAt(0)) >>> 0;
+  const h = s % 360;
   const r = () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296;
-  const h = (t.id * 47) % 360;
   const g = x.createLinearGradient(0, 0, 256, 256);
   g.addColorStop(0, `hsl(${h} 90% 50%)`);
   g.addColorStop(1, `hsl(${(h + 80) % 360} 90% 22%)`);
@@ -191,30 +200,7 @@ function genArt(t) {
   x.fillText(ch, 128, 130);
   return (artCache[t.id] = c.toDataURL("image/jpeg", 0.8));
 }
-const coverSrc = (t) => (t.cover ? "/api/cover/" + t.id : genArt(t));
-// average colour of the cover tints the spotify/study backgrounds
-$("#cover").onload = () => {
-  try {
-    const c = document.createElement("canvas");
-    c.width = c.height = 8;
-    const x = c.getContext("2d");
-    x.drawImage($("#cover"), 0, 0, 8, 8);
-    const p = x.getImageData(0, 0, 8, 8).data;
-    let r = 0,
-      g = 0,
-      b = 0;
-    for (let i = 0; i < p.length; i += 4) {
-      r += p[i];
-      g += p[i + 1];
-      b += p[i + 2];
-    }
-    const n = (p.length / 4) * 1.5;
-    document.documentElement.style.setProperty(
-      "--tint",
-      `${(r / n) | 0},${(g / n) | 0},${(b / n) | 0}`,
-    );
-  } catch {}
-};
+const coverSrc = (t) => t.cover ? mediaUrl("cover", t.id) : genArt(t);
 
 /* ---------- audio graph ---------- */
 let ctx, an, fd, td;
@@ -271,42 +257,53 @@ function play(id, fromHist) {
     old.load();
     au.currentTime = 0;
     au.play().catch(() => {});
-    if (isFinite(au.duration)) $("#du").textContent = fmt(au.duration);
   } else {
     pre = null;
-    au.src = "/api/stream/" + id;
+    au.src = mediaUrl("stream", id);
     au.play().catch(() => {});
   }
+  $("#cu").textContent = "0:00";
+  $("#seek").value = 0;
   deck(t);
 }
 function deck(t) {
-  $("#ttl").textContent = t.title;
-  $("#art").textContent = t.artist || "Unknown artist";
-  $("#cover").src = coverSrc(t);
-  $("#cover").onerror = () => {
-    $("#cover").onerror = null;
-    $("#cover").src = genArt(t);
-  };
-  document.title = t.title + " // " + CFG.name;
-  $$("li.cur").forEach((e) => e.classList.remove("cur"));
-  const li = document.querySelector(`li[data-id="${t.id}"]`);
-  if (li) {
-    li.classList.add("cur");
-    li.scrollIntoView({ block: "nearest" });
+  const artist = t.artist || "Unknown artist";
+  document.body.classList.add("has-track");
+  $("#ttl").textContent = $("#dock-title").textContent = t.title;
+  $("#art").textContent = $("#dock-artist").textContent = artist;
+  for (const img of [$("#cover"), $("#dock-cover")]) {
+    img.onerror = () => {
+      img.onerror = null;
+      img.src = genArt(t);
+    };
+    img.src = coverSrc(t);
+    img.hidden = false;
   }
-  const n = pickNext();
-  $("#nxt").textContent = n != null ? "Up next: " + byId(n).title : "";
+  $("#du").textContent = durationLabel(au.duration > 0 && Number.isFinite(au.duration) ? au.duration : durationOf(t));
+  $("#src").innerHTML = channelLink(t.channel, false);
+  document.title = t.title + " · " + CFG.name;
+  $("#list .cur")?.classList.remove("cur");
+  const li = $(`#list [data-id="${t.id}"]`);
+  if (li) li.classList.add("cur");
+  renderNext();
   favUI();
   if ("mediaSession" in navigator)
     navigator.mediaSession.metadata = new MediaMetadata({
       title: t.title,
-      artist: t.artist || "TIROK",
-      album: CFG.channelTitle || CFG.channel || CFG.name,
-      artwork: t.cover
-        ? [{ src: "/api/cover/" + t.id, sizes: "320x320", type: "image/jpeg" }]
-        : [],
+      artist,
+      album: channels.get(t.channel) || t.channel,
+      artwork: [{ src: coverSrc(t), sizes: "256x256" }],
     });
 }
+
+function renderNext() {
+  const next = cur === null ? null : byId(pickNext());
+  $("#up-next").hidden = !next || next.id === cur;
+  $("#nxt").innerHTML = !$("#up-next").hidden
+    ? `<div class="next-track">${thumbnail(next)}<span>${esc(next.title)}</span></div>`
+    : "";
+}
+
 function nextId(d) {
   if (!V.length) return null;
   const i = V.findIndex((t) => t.id === cur);
@@ -349,7 +346,7 @@ function preload() {
   const id = pickNext();
   if (id == null || id === cur || (pre && pre.id === id)) return;
   const o = A[1 - ai];
-  o.src = "/api/stream/" + id;
+  o.src = mediaUrl("stream", id);
   o.preload = "auto";
   o.load();
   pre = { id };
@@ -360,57 +357,67 @@ function toggle() {
     else if (V.length) play(V[0].id);
     return;
   }
-  au.paused ? (initAudio(), ctx && ctx.resume(), au.play()) : au.pause();
+  if (au.paused) {
+    initAudio();
+    if (ctx) ctx.resume();
+    au.play().catch(() => {});
+  } else au.pause();
 }
 
 /* ---------- list ---------- */
+function thumbnail(t) {
+  const image = t.cover ? `<img loading="lazy" src="${mediaUrl("cover", t.id)}" alt="">` : "";
+  return `<span class="th" aria-hidden="true">${ic("note")}${image}</span>`;
+}
+
 function render() {
   const q = $("#q").value.trim().toLowerCase();
-  V = T.filter(
-    (t) =>
-      (!S.favOnly || favs.has(t.id)) &&
-      (t.title + " " + t.artist).toLowerCase().includes(q),
+  const enabled = new Set(activeChannels());
+  const available = T.filter((t) => enabled.has(t.channel));
+  V = available.filter(
+    (t) => (!S.favOnly || favs.has(t.id)) &&
+      `${t.title} ${t.artist} @${t.channel}`.toLowerCase().includes(q),
   );
-  const o = {
-    new: (a, b) => b.id - a.id,
-    old: (a, b) => a.id - b.id,
+  const sorting = {
+    new: (a, b) => b.date.localeCompare(a.date),
+    old: (a, b) => a.date.localeCompare(b.date),
     az: (a, b) => a.title.localeCompare(b.title),
-    long: (a, b) => b.duration - a.duration,
+    long: (a, b) => durationOf(b) - durationOf(a),
   };
-  V.sort(o[S.sort]);
+  V.sort(sorting[S.sort] || sorting.new);
   nextPick = null;
-  $("#list").innerHTML = V.map(
-    (
-      t,
-      i,
-    ) => `<li data-id="${t.id}" class="${t.id === cur ? "cur" : ""}" tabindex="0" style="--h:${(t.id * 47) % 360}">
-    <span class="n">${i + 1}</span>
-    <div class="th">${t.cover ? `<img loading="lazy" src="/api/cover/${t.id}" alt="">` : ""}</div>
-    <div class="m"><div class="t">${esc(t.title)}</div><div class="a">${esc(t.artist || "Unknown artist")}</div></div>
-    <span class="eq"><i></i><i></i><i></i></span><span class="d">${fmt(t.duration)}</span>
-    <button class="mini f ${favs.has(t.id) ? "on" : ""}" data-f aria-label="Favorite">${ic("heart", favs.has(t.id))}</button>
-    <a class="mini" href="/api/download/${t.id}" download aria-label="Download">${ic("dl")}</a></li>`,
-  ).join("");
-  $("#st").textContent = V.length
-    ? `${V.length} of ${T.length} tracks`
-    : T.length
-      ? "Nothing matches."
-      : "No tracks yet. The server may still be syncing the channel.";
+  $("#list").innerHTML = V.map((t) => {
+    const favorite = favs.has(t.id);
+    return `<li data-id="${t.id}" class="track-grid${t.id === cur ? " cur" : ""}">
+      <button class="track-play" type="button" aria-label="Play ${esc(t.title)}">${thumbnail(t)}<span dir="auto">${esc(t.title)}</span></button>
+      <span class="track-source"><span dir="auto">${esc(t.artist || "Unknown artist")}</span><span>@${esc(t.channel)}</span></span>
+      <span class="track-time">${durationLabel(durationOf(t))}</span>
+      <button class="mini" data-f aria-label="Favorite" aria-pressed="${favorite}">${ic("heart", favorite)}</button>
+      <a class="mini" href="${mediaUrl("download", t.id)}" download aria-label="Download ${esc(t.title)}">${ic("dl")}</a>
+    </li>`;
+  }).join("");
+  const unavailable = [...enabled].filter((id) => missingChannels.includes(id));
+  $("#st").textContent = [
+    loadError || (lastTrackList === undefined ? "Loading tracks…" :
+      V.length ? (available.length === V.length ? "" : `${V.length} of ${available.length} tracks`) :
+      available.length ? "No tracks match." : "No tracks in the selected channels yet."),
+    unavailable.length ? `Unavailable: ${unavailable.map((id) => "@" + id).join(", ")}` : "",
+  ].filter(Boolean).join(" ");
+  $("#stats").textContent = lastTrackList === undefined && !loadError ? "Loading library…" :
+    `${available.length} ${available.length === 1 ? "track" : "tracks"} · ${enabled.size} ${enabled.size === 1 ? "channel" : "channels"}`;
+  $("#retry").hidden = !loadError && !unavailable.length;
+  renderNext();
 }
-$("#list").onclick = (e) => {
-  const li = e.target.closest("li");
-  if (!li) return;
-  const id = +li.dataset.id;
-  if (e.target.closest("[data-f]")) {
-    toggleFav(id);
-    return;
-  }
-  if (e.target.closest("a")) return;
-  play(id);
+$("#list").onclick = (event) => {
+  const action = event.target.closest("button");
+  if (!action) return;
+  const { id } = action.closest("li").dataset;
+  if (action.hasAttribute("data-f")) toggleFav(id);
+  else play(id);
 };
-$("#list").onkeydown = (e) => {
-  if (e.key === "Enter" && e.target.matches("li")) play(+e.target.dataset.id);
-};
+$("#list").addEventListener("error", (e) => {
+  if (e.target.tagName === "IMG") e.target.hidden = true;
+}, true);
 $("#q").oninput = render;
 $("#sort").value = S.sort;
 $("#sort").onchange = (e) => {
@@ -421,7 +428,6 @@ $("#sort").onchange = (e) => {
 $("#favf").onclick = (e) => {
   S.favOnly = !S.favOnly;
   e.currentTarget.setAttribute("aria-pressed", S.favOnly);
-  e.currentTarget.classList.toggle("on", S.favOnly);
   render();
 };
 
@@ -430,7 +436,7 @@ function toggleFav(id) {
   LS.set("favs", [...favs]);
   const b = document.querySelector(`li[data-id="${id}"] [data-f]`);
   if (b) {
-    b.classList.toggle("on", favs.has(id));
+    b.setAttribute("aria-pressed", favs.has(id));
     b.innerHTML = ic("heart", favs.has(id));
   }
   favUI();
@@ -438,7 +444,6 @@ function toggleFav(id) {
 }
 function favUI() {
   const on = cur !== null && favs.has(cur);
-  $("#fav").classList.toggle("on", on);
   $("#fav").setAttribute("aria-pressed", on);
   $("#fav").innerHTML = `<span>${ic("heart", on)}</span>`;
 }
@@ -449,7 +454,6 @@ $("#prev").onclick = () => step(-1);
 $("#next").onclick = () => step(1);
 function setToggle(id, key) {
   const b = $(id);
-  b.classList.toggle("on", S[key]);
   b.setAttribute("aria-pressed", S[key]);
   LS.set(key, S[key]);
 }
@@ -458,7 +462,7 @@ $("#shuf").onclick = () => {
   nextPick = null;
   setToggle("#shuf", "shuf");
   toast("Shuffle " + (S.shuf ? "on" : "off"));
-  if (cur !== null) deck(byId(cur));
+  renderNext();
 };
 $("#rep").onclick = () => {
   S.rep = !S.rep;
@@ -477,7 +481,6 @@ function setVol(v) {
   S.vol = Math.max(0, Math.min(1, v));
   A.forEach((a) => (a.volume = S.vol));
   $("#vol").value = S.vol;
-  pct($("#vol"), S.vol * 100);
   LS.set("vol", S.vol);
   $("#mute").innerHTML = ic(S.vol === 0 || muted ? "mute" : "vol");
 }
@@ -493,11 +496,12 @@ $("#mute").onclick = () => {
 };
 let drag = false;
 $("#seek").addEventListener("pointerdown", () => (drag = true));
-$("#seek").addEventListener("pointerup", () => (drag = false));
+for (const event of ["pointerup", "pointercancel"]) {
+  window.addEventListener(event, () => (drag = false));
+}
 $("#seek").oninput = (e) => {
   const v = e.target.value;
-  pct(e.target, v / 10);
-  if (au.duration) {
+  if (Number.isFinite(au.duration) && au.duration > 0) {
     au.currentTime = (au.duration * v) / 1000;
     $("#cu").textContent = fmt(au.currentTime);
   }
@@ -522,7 +526,20 @@ A.forEach((a) => {
   });
   a.onwaiting = g(() => $("#pp").classList.add("buf"));
   a.onplaying = a.oncanplay = g(() => $("#pp").classList.remove("buf"));
-  a.onloadedmetadata = g(() => ($("#du").textContent = fmt(a.duration)));
+  const updateDuration = g(() => {
+    const t = byId(cur);
+    if (!t) return;
+    if (Number.isFinite(a.duration) && a.duration > 0 && !t.duration && knownDurations[t.id] !== a.duration) {
+      knownDurations[t.id] = a.duration;
+      LS.set("durations", knownDurations);
+      const time = $(`[data-id="${t.id}"] .track-time`);
+      if (time) time.textContent = durationLabel(a.duration);
+    }
+    $("#du").textContent = durationLabel(
+      Number.isFinite(a.duration) && a.duration > 0 ? a.duration : durationOf(t),
+    );
+  });
+  a.onloadedmetadata = a.ondurationchange = updateDuration;
   a.onerror = g(() => {
     $("#pp").classList.remove("buf");
     toast("Could not load this track");
@@ -530,9 +547,8 @@ A.forEach((a) => {
   a.onended = g(() => (S.rep ? ((a.currentTime = 0), a.play()) : step(1)));
   a.ontimeupdate = g(() => {
     if (!drag) {
-      const v = a.duration ? (a.currentTime / a.duration) * 1000 : 0;
+      const v = Number.isFinite(a.duration) && a.duration > 0 ? (a.currentTime / a.duration) * 1000 : 0;
       $("#seek").value = v;
-      pct($("#seek"), v / 10);
     }
     $("#cu").textContent = fmt(a.currentTime);
     if (a.currentTime > 3 && !(pre && pre.id === nextPick)) preload();
@@ -571,14 +587,18 @@ if ("mediaSession" in navigator) {
 }
 
 /* ---------- help + keys ---------- */
-const help = (on) => $("#help").classList.toggle("show", on);
+function help(on) {
+  const dialog = $("#help");
+  if (on && !dialog.open) dialog.showModal();
+  else if (!on && dialog.open) dialog.close();
+}
 $("#helpb").onclick = () => help(true);
 $("#help").onclick = (e) => {
   if (e.target.id === "help") help(false);
 };
 addEventListener("keydown", (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey) return;
-  if (e.target.matches("input[type=search],select")) {
+  if (e.ctrlKey || e.metaKey || e.altKey || $("#help").open) return;
+  if (e.target.matches("input,select")) {
     if (e.key === "Escape") e.target.blur();
     return;
   }
@@ -609,7 +629,10 @@ addEventListener("keydown", (e) => {
     toast("Theme: " + S.theme);
   } else if (e.key === "/") {
     e.preventDefault();
-    $("#q").focus();
+    if (location.hash === "#settings") {
+      addEventListener("hashchange", () => $("#q").focus(), { once: true });
+      location.hash = "library";
+    } else $("#q").focus();
   } else if (e.key === "?") help(true);
 });
 
@@ -921,7 +944,7 @@ function frame(t) {
   const d = signal(t);
   E += (d.bass - E) * 0.25;
   if (TH[S.theme].city && !REDUCED) drawBg(t, E);
-  drawViz(d, t);
+  if (VW && vz.height && !REDUCED) drawViz(d, t);
   if (S.theme === "cyberpunk") {
     const sx = Math.round(E * E * 7 * 10) / 10;
     if (Math.abs(sx - lastSx) > 0.2) {
@@ -931,109 +954,124 @@ function frame(t) {
   }
 }
 
-/* ---------- data ---------- */
-let lastTrackList;
-async function load(poll) {
-  try {
-    const r = await fetch(
-      "/api/tracks",
-      poll ? { headers: { "X-Poll": "1" } } : undefined,
-    );
-    if (r.status === 503) {
-      if (!poll) {
-        const data = await r.json();
-        $("#st").textContent =
-          data.error === "busy"
-            ? "The server is at its hourly listener limit. Try again later."
-            : data.detail || "The music library is unavailable. Try again later.";
-        $("#stats").textContent = "Library unavailable";
-      }
-      return false;
-    }
-    if (!r.ok) throw new Error("Could not load tracks");
-    const data = await r.text();
-    if (data !== lastTrackList) {
-      T = JSON.parse(data);
-      lastTrackList = data;
-      render();
-      stats();
-    }
-    return true;
-  } catch {
-    if (!poll) {
-      $("#st").textContent = "Could not load tracks.";
-      $("#stats").textContent = "Library unavailable";
-    }
-    return false;
-  }
-}
-function stats() {
-  const dur = T.reduce((a, t) => a + t.duration, 0),
-    sz = T.reduce((a, t) => a + t.size, 0);
-  $("#stats").textContent = T.length
-    ? `${T.length} tracks / ${Math.floor(dur / 3600)}h ${Math.floor((dur % 3600) / 60)}m / ${(sz / 1048576).toFixed(0)} MB`
-    : "No tracks yet";
+/* ---------- channels and data ---------- */
+let lastTrackList, loadError = "", missingChannels = [], loading = false;
+function channelLink(id, icon) {
+  return `<a href="https://t.me/${encodeURIComponent(id)}" target="_blank" rel="noopener">${icon ? ic("telegram") : ""}@${esc(id)}</a>`;
 }
 
-/* ---------- boot (terminal + cyberpunk only) ---------- */
-const CH = CFG.channel || CFG.name;
-const BOOT = {
-  terminal: {
-    lines: [
-      `${SLUG}:~$ mount -t telegram t.me/${esc(CH)} /mnt/music`,
-      "scanning for audio files...",
-    ],
-    done: (n) => `${n} files found\nready.`,
-  },
-  cyberpunk: {
-    lines: [
-      `> establishing link to <b>${esc(CH)}</b>`,
-      "> decrypting audio index",
-    ],
-    done: (n) => `> <b>${n}</b> tracks indexed\n> link stable`,
-  },
-};
-async function boot(ready) {
-  const el = $("#boot"),
-    cfg = BOOT[S.theme];
-  if (!cfg || REDUCED || sessionStorage.getItem("tw_boot")) {
-    el.remove();
+function showChannelOptions() {
+  const active = new Set(activeChannels());
+  $("#channel-options").innerHTML = [...channels].map(([id, title]) =>
+    `<label class="channel-option"><input type="checkbox" value="${id}" ${active.has(id) ? "checked" : ""}>
+      <span>${title ? esc(title) + " · " : ""}@${esc(id)}</span></label>`
+  ).join("");
+  $("#channel-note").textContent = channels.size ? "" : "No channels are available yet.";
+}
+
+function updateChannelLinks() {
+  const active = activeChannels();
+  $("#channel-rail").innerHTML = active.map((id) => `<li>${channelLink(id, true)}</li>`).join("");
+  $("#archives").hidden = !active.length;
+  $("#archive-links").innerHTML = active.map((id) =>
+    `<li><a href="/api/download-all?channel=${encodeURIComponent(id)}" download>@${esc(id)} ZIP</a></li>`
+  ).join("");
+}
+
+$("#channel-options").onchange = (event) => {
+  const checked = $$("#channel-options input:checked").map((input) => input.value);
+  if (!checked.length) {
+    event.target.checked = true;
+    $("#channel-note").textContent = "Keep at least one channel selected.";
     return;
   }
-  const out = $("#bt");
-  let done = false;
-  const finish = () => {
-    if (done) return;
-    done = true;
-    sessionStorage.setItem("tw_boot", "1");
-    el.classList.add("out");
-    setTimeout(() => el.remove(), 600);
-  };
-  el.onclick = finish;
-  addEventListener("keydown", finish, { once: true });
-  for (const l of cfg.lines) {
-    out.innerHTML += l + "\n";
-    await new Promise((r) => setTimeout(r, 380));
+  $("#channel-note").textContent = "";
+  selected = checked;
+  LS.set("channels", selected);
+  updateChannelLinks();
+  render();
+};
+
+async function load(poll) {
+  if (loading) return;
+  loading = true;
+  try {
+    const response = await fetch("/api/tracks", poll ? { headers: { "X-Poll": "1" } } : undefined);
+    if (!response.ok) {
+      const problem = await response.json().catch(() => ({}));
+      throw new Error(problem.error === "busy"
+        ? "The server is at its hourly listener limit. Try again later."
+        : problem.detail || "Could not load tracks.");
+    }
+    const missing = (response.headers.get("X-Unavailable-Channels") || "").split(",").filter(Boolean);
+    const data = await response.text();
+    const changed = data !== lastTrackList || missing.join(",") !== missingChannels.join(",") || loadError;
+    if (changed) {
+      const items = JSON.parse(data);
+      let newChannel = false;
+      for (const t of items) {
+        if (!channels.has(t.channel)) {
+          channels.set(t.channel, "");
+          newChannel = true;
+        }
+      }
+      if (!legacyChannel && channels.size === 1) legacyChannel = channels.keys().next().value;
+      if (legacyChannel && [...favs].some((id) => typeof id === "number")) {
+        for (const id of favs) {
+          if (typeof id !== "number") continue;
+          favs.delete(id);
+          favs.add(legacyChannel + ":" + id);
+        }
+        LS.set("favs", [...favs]);
+      }
+      T = items.map((t) => ({ ...t, id: trackKey(t) }));
+      lastTrackList = data;
+      missingChannels = missing;
+      loadError = "";
+      if (newChannel) {
+        showChannelOptions();
+        updateChannelLinks();
+      }
+      render();
+      if (cur === null) {
+        const last = LS.get("last", null);
+        const key = typeof last === "number" ? legacyChannel + ":" + last : last;
+        const t = byId(key);
+        if (t && activeChannels().includes(t.channel)) {
+          cur = t.id;
+          deck(t);
+        }
+      }
+    }
+  } catch (error) {
+    if (!poll || lastTrackList === undefined) {
+      loadError = error.message || "Could not load tracks.";
+      render();
+    }
+  } finally {
+    loading = false;
   }
-  await Promise.race([ready, new Promise((r) => setTimeout(r, 2500))]);
-  out.innerHTML += cfg.done(T.length);
-  $("#bh").hidden = false;
-  setTimeout(finish, 3500);
 }
 
-/* ---------- init ---------- */
+function showPage(focus = false) {
+  const page = location.hash === "#settings" ? "settings" : "library";
+  for (const link of $$(".navigation a")) {
+    if (link.hash === "#" + page) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  for (const section of $$("main > [id^=page-]")) {
+    section.hidden = section.id !== "page-" + page;
+  }
+  if (focus) {
+    window.scrollTo(0, 0);
+    $(`#${page}-title`).focus({ preventScroll: true });
+  }
+}
+addEventListener("hashchange", () => showPage(true));
+$("#retry").onclick = () => load();
+
 function initChrome() {
   document.title = CFG.name;
-  if (CFG.channel) {
-    const s = $("#src"),
-      a = document.createElement("a");
-    a.href = "https://t.me/" + encodeURIComponent(CFG.channel);
-    a.target = "_blank";
-    a.rel = "noopener";
-    a.textContent =
-      (CFG.channelTitle ? CFG.channelTitle + " " : "") + "@" + CFG.channel;
-    s.append("from ", a);
-  }
   const f = $("#foot");
   if (CFG.footerText) {
     const sp = document.createElement("span");
@@ -1059,13 +1097,8 @@ favUI();
 addEventListener("resize", resizeBg);
 resizeViz();
 requestAnimationFrame(frame);
-const ready = load().then(() => {
-  const last = LS.get("last", null);
-  const t = last && byId(last);
-  if (t) {
-    cur = t.id;
-    deck(t);
-  }
-});
-boot(ready);
+showPage();
+showChannelOptions();
+updateChannelLinks();
+load();
 setInterval(() => load(true), 300000);
