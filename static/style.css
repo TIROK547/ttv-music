@@ -1034,10 +1034,22 @@ html:has(#full-player[open]) { overflow: hidden; }
   line-height: 1.55;
   overflow-wrap: anywhere;
   transition: color 250ms ease;
+  transform-origin: left center;
 }
+#lyrics-lines li:dir(rtl) { transform-origin: right center; }
 #lyrics-lines [aria-current="true"] { color: var(--tx); font-weight: 700; }
+#lyrics-lines[data-transition="none"] li { transition: none; }
 #lyrics-lines.all-lyrics li { font-size: clamp(1rem, 2vw, 1.35rem); }
 #lyrics-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; font-size: clamp(1rem, 2vw, 1.35rem); }
+@media (prefers-reduced-motion: no-preference) {
+  #lyrics-lines[data-transition="typewriter"]:not(.all-lyrics) [aria-current] span {
+    opacity: clamp(0, calc(var(--lyric-progress, 1) - var(--lyric-word)), 1);
+  }
+  #lyrics-lines[data-transition="karaoke"]:not(.all-lyrics) [aria-current] span {
+    --highlight: clamp(0%, calc((var(--lyric-progress, 0) - var(--lyric-word)) * 100%), 100%);
+    color: color-mix(in srgb, var(--a) var(--highlight), var(--tx));
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   #lyrics-lines li { transition: none; }
 }

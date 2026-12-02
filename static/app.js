@@ -857,27 +857,52 @@ const lyricsList = $("#lyrics-lines");
 const lyricsText = $("#lyrics-text");
 let allLyrics = false, lyricsKey = null, lyricsRequest = null, lyricCues = [], activeLyric = -2;
 const transitionSelect = $("#lyric-transition");
-const savedTransition = LS.get("lyricTransition", "slide");
-transitionSelect.value = ["slide", "fade", "none"].includes(savedTransition) ? savedTransition : "slide";
+transitionSelect.value = LS.get("lyricTransition", "slide");
+if (!transitionSelect.value) transitionSelect.value = "slide";
 transitionSelect.onchange = () => LS.set("lyricTransition", transitionSelect.value);
+const wordLyricTransitions = new Set(["typewriter", "karaoke"]);
+const lyricWordSegmenter = typeof Intl.Segmenter === "function"
+  ? new Intl.Segmenter(undefined, { granularity: "word" }) : null;
 let controlsTimer, ownsFullscreen = false;
 
-function renderLyricWindow(index, animate = false) {
+function appendLyricWords(row, text) {
+  const parts = lyricWordSegmenter
+    ? Array.from(lyricWordSegmenter.segment(text), ({ segment }) => segment)
+    : text.match(/\s+|\S+/g);
+  for (const part of parts) {
+    if (!part.trim()) {
+      row.append(part);
+    } else if (/^\p{P}+$/u.test(part) && row.lastChild instanceof HTMLSpanElement) {
+      row.lastChild.append(part);
+    } else {
+      const word = document.createElement("span");
+      word.textContent = part;
+      word.style.setProperty("--lyric-word", row.childElementCount);
+      row.append(word);
+    }
+  }
+}
+
+function renderLyricWindow(index, transition = "none") {
   const previous = lyricCues.findLastIndex((cue, position) => position < index && cue.row);
   const next = lyricCues.findIndex((cue, position) => position > index && cue.row);
   const rows = [previous, index, next].map((position) => lyricCues[position]?.row).filter(Boolean);
-  const oldPositions = animate ? new Map([...lyricsList.children].filter((row) => !row.hidden)
+  const oldPositions = transition === "slide" ? new Map([...lyricsList.children].filter((row) => !row.hidden)
     .map((row) => [row, row.getBoundingClientRect().top])) : null;
   for (const row of lyricsList.children) {
     row.getAnimations().forEach((animation) => animation.cancel());
     row.hidden = !allLyrics && !rows.includes(row);
   }
+  if (transition === "pop") {
+    lyricCues[index]?.row?.animate(
+      [{ transform: "translateY(.12em) scale(.86)", opacity: .35 }, { transform: "none", opacity: 1 }],
+      { duration: 300, easing: "cubic-bezier(.2,.8,.25,1)" },
+    );
+  } else if (transition === "fade") {
+    for (const row of rows) row.animate([{ opacity: 0.25 }, { opacity: 1 }], { duration: 260, easing: "ease-out" });
+  }
   if (!oldPositions) return;
   for (const row of rows) {
-    if (transitionSelect.value === "fade") {
-      row.animate([{ opacity: 0.25 }, { opacity: 1 }], { duration: 260, easing: "ease-out" });
-      continue;
-    }
     const top = row.getBoundingClientRect().top;
     const shift = oldPositions.has(row) ? oldPositions.get(row) - top : row.offsetHeight * Math.sign(index - activeLyric);
     row.animate([{ transform: `translateY(${shift}px)`, opacity: oldPositions.has(row) ? 1 : 0 },
@@ -887,12 +912,31 @@ function renderLyricWindow(index, animate = false) {
 
 function updateLyricLine(time) {
   if (lyricsPanel.hidden || !lyricCues.length) return;
-  const index = lyricCues.findLastIndex((cue) => cue.time <= time);
-  if (index === activeLyric) return;
-  lyricCues[activeLyric]?.row?.removeAttribute("aria-current");
-  lyricCues[index]?.row?.setAttribute("aria-current", "true");
-  if (!allLyrics) renderLyricWindow(index, activeLyric !== -2 && !playerMotionPreference.matches && transitionSelect.value !== "none");
-  activeLyric = index;
+  const transition = lyricsList.dataset.transition;
+  const start = lyricCues[activeLyric]?.time ?? -Infinity;
+  const end = lyricCues[activeLyric + 1]?.time ?? Infinity;
+  if (activeLyric === -2 || time < start || time >= end) {
+    const index = lyricCues.findLastIndex((cue) => cue.time <= time);
+    lyricCues[activeLyric]?.row?.removeAttribute("aria-current");
+    lyricCues[index]?.row?.setAttribute("aria-current", "true");
+    const animate = activeLyric !== -2 && !playerMotionPreference.matches;
+    if (!allLyrics) renderLyricWindow(index, animate ? transition : "none");
+    activeLyric = index;
+  }
+  if (allLyrics || !wordLyricTransitions.has(transition) || playerMotionPreference.matches) return;
+  const cue = lyricCues[activeLyric];
+  const words = cue?.row?.childElementCount;
+  if (!words) return;
+  const typewriter = transition === "typewriter";
+  const limit = typewriter ? Math.min(words * .1, .7) : words * .9;
+  // Only line timestamps are available, so spread words across the cue and cap long gaps.
+  const interval = (lyricCues[activeLyric + 1]?.time ?? au.duration) - cue.time;
+  const duration = interval > 0 ? Math.min(interval, limit) : limit;
+  const steps = (time - cue.time) * words / duration;
+  const progress = String(Math.min(words, typewriter ? Math.floor(steps) + 1 : steps));
+  if (cue.row.style.getPropertyValue("--lyric-progress") !== progress) {
+    cue.row.style.setProperty("--lyric-progress", progress);
+  }
 }
 
 function toggleAllLyrics() {
@@ -934,11 +978,15 @@ async function refreshLyrics() {
     const result = await response.json();
     if (controller.signal.aborted) return;
     if (result.status === "synced") {
+      const transition = transitionSelect.value;
+      lyricsList.dataset.transition = transition;
+      const animateWords = wordLyricTransitions.has(transition);
       lyricCues = result.lines.map(({ time, text }) => {
         const row = text ? document.createElement("li") : null;
         if (row) {
           row.dir = "auto";
-          row.textContent = text;
+          if (animateWords) appendLyricWords(row, text);
+          else row.textContent = text;
           lyricsList.append(row);
         }
         return { time, row };
@@ -1445,6 +1493,9 @@ let lastSx = 0;
 function frame(t) {
   requestAnimationFrame(frame);
   if (document.hidden) return;
+  if (!lyricsList.hidden && !allLyrics && wordLyricTransitions.has(lyricsList.dataset.transition)) {
+    updateLyricLine(au.currentTime);
+  }
   const d = signal(t);
   E += (d.bass - E) * 0.25;
   if (TH[S.theme].city && !REDUCED) drawBg(t, E);
