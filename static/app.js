@@ -847,12 +847,15 @@ const dockExpand = $("#dock-expand");
 const playerMotionPreference = matchMedia("(prefers-reduced-motion: reduce)");
 const fullPlayerClip = "inset(0% 0% 0% 0% round 0px)";
 let fullPlayerOpener, playerOrigin, playerAnimation = null, playerClosing = false;
+const playerViewButton = $("#player-view-toggle");
+const playerViewOptions = $("#player-view-options");
 const lyricsToggle = $("#lyrics-toggle");
+const focusToggle = $("#focus-toggle");
 const lyricsPanel = $("#lyrics-panel");
 const lyricsStatus = $("#lyrics-status");
 const lyricsList = $("#lyrics-lines");
 const lyricsText = $("#lyrics-text");
-let showLyrics = false, allLyrics = false, lyricsKey = null, lyricsRequest = null, lyricCues = [], activeLyric = -2;
+let allLyrics = false, lyricsKey = null, lyricsRequest = null, lyricCues = [], activeLyric = -2;
 const transitionSelect = $("#lyric-transition");
 const savedTransition = LS.get("lyricTransition", "slide");
 transitionSelect.value = ["slide", "fade", "none"].includes(savedTransition) ? savedTransition : "slide";
@@ -904,10 +907,9 @@ function toggleAllLyrics() {
 lyricsList.ondblclick = toggleAllLyrics;
 
 async function refreshLyrics() {
-  lyricsToggle.disabled = !currentTrack;
+  playerViewButton.disabled = !currentTrack;
   $("#player-share").disabled = !currentTrack;
-  const visible = Boolean(currentTrack && showLyrics && fullPlayer.open);
-  lyricsToggle.setAttribute("aria-pressed", String(visible));
+  const visible = Boolean(currentTrack && lyricsToggle.checked && fullPlayer.open);
   fullPlayer.classList.toggle("show-lyrics", visible);
   lyricsPanel.hidden = !visible;
   const duration = currentTrack?.duration > 0 ? 0 :
@@ -952,41 +954,55 @@ async function refreshLyrics() {
       lyricsStatus.textContent = result.status === "instrumental" ? "Instrumental track" : "No matching lyrics found";
     }
   } catch {
-    if (!controller.signal.aborted) lyricsStatus.textContent = "Could not load lyrics. Reopen Focus to retry.";
+    if (!controller.signal.aborted) lyricsStatus.textContent = "Could not load lyrics. Toggle Lyrics to retry.";
   }
 }
+
+function setPlayerViewOpen(open) {
+  playerViewOptions.hidden = !open;
+  playerViewButton.setAttribute("aria-expanded", String(open));
+}
+
+playerViewButton.onclick = () => setPlayerViewOpen(playerViewOptions.hidden);
+playerViewButton.parentElement.addEventListener("focusout", (event) => {
+  if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setPlayerViewOpen(false);
+});
+lyricsToggle.onchange = refreshLyrics;
 
 function hideFocusControls() {
   clearTimeout(controlsTimer);
   fullPlayer.classList.remove("controls-visible");
-  if (showLyrics && !$("#share-dialog").open) fullPlayer.focus({ preventScroll: true });
+  if (!focusToggle.checked) return;
+  if (document.activeElement?.closest("#full-player .dialog-head, #full-player #deck")) {
+    fullPlayer.focus({ preventScroll: true });
+  }
+  setPlayerViewOpen(false);
 }
 
 function revealFocusControls() {
-  if (!showLyrics) return;
+  if (!focusToggle.checked) return;
   fullPlayer.classList.add("controls-visible");
   clearTimeout(controlsTimer);
   controlsTimer = setTimeout(hideFocusControls, 5000);
 }
 
 function leaveFocus() {
-  showLyrics = false;
+  focusToggle.checked = false;
+  fullPlayer.classList.remove("focus-mode");
   hideFocusControls();
   if (ownsFullscreen && document.fullscreenElement) document.exitFullscreen().catch(() => {});
   ownsFullscreen = false;
-  refreshLyrics();
 }
 
-lyricsToggle.onclick = async () => {
-  if (showLyrics) return leaveFocus();
-  showLyrics = true;
-  refreshLyrics();
-  hideFocusControls();
+focusToggle.onchange = async () => {
+  if (!focusToggle.checked) return leaveFocus();
+  fullPlayer.classList.add("focus-mode");
+  revealFocusControls();
   if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
     try {
       await document.documentElement.requestFullscreen();
-      ownsFullscreen = true;
-      if (!showLyrics) leaveFocus();
+      ownsFullscreen = document.fullscreenElement === document.documentElement;
+      if (!focusToggle.checked) leaveFocus();
     } catch {}
   }
 };
@@ -994,7 +1010,8 @@ document.addEventListener("fullscreenchange", () => {
   if (ownsFullscreen && !document.fullscreenElement) leaveFocus();
 });
 fullPlayer.addEventListener("click", (event) => {
-  if (!event.target.closest("#lyrics-toggle")) revealFocusControls();
+  if (!event.target.closest(".player-view")) setPlayerViewOpen(false);
+  revealFocusControls();
 });
 fullPlayer.addEventListener("input", revealFocusControls);
 fullPlayer.addEventListener("keydown", (event) => {
@@ -1043,12 +1060,21 @@ function minimizeFullPlayer(event) {
   playerAnimation.onfinish = () => fullPlayer.close();
 }
 
-fullPlayer.addEventListener("cancel", minimizeFullPlayer);
+fullPlayer.addEventListener("cancel", (event) => {
+  if (playerViewOptions.hidden && !focusToggle.checked) return minimizeFullPlayer(event);
+  event.preventDefault();
+  if (playerViewOptions.hidden) return leaveFocus();
+  setPlayerViewOpen(false);
+  playerViewButton.focus();
+  revealFocusControls();
+});
 fullPlayer.querySelector("form").addEventListener("submit", minimizeFullPlayer);
 
 fullPlayer.addEventListener("close", () => {
   if (fullPlayer.open) return;
   leaveFocus();
+  setPlayerViewOpen(false);
+  refreshLyrics();
   playerAnimation?.cancel();
   playerAnimation = null;
   playerClosing = false;

@@ -241,8 +241,14 @@
           <h2 id="full-player-title">Music player</h2>
           <div class="player-header-actions">
             <button type="button" class="btn" id="player-share" aria-haspopup="dialog" disabled><span data-ic="share"></span>Share</button>
-            <button type="button" class="btn" id="lyrics-toggle" aria-pressed="false" aria-controls="lyrics-panel" disabled>Focus</button>
-            <form method="dialog"><button class="btn" aria-label="Minimize full-screen player" autofocus><span data-ic="minimize"></span>Minimize</button></form>
+            <div class="player-view">
+              <button type="button" class="btn" id="player-view-toggle" aria-expanded="false" aria-controls="player-view-options" disabled>Lyrics / Focus<span data-ic="minimize"></span></button>
+              <div id="player-view-options" role="group" aria-label="Player view" hidden>
+                <label><input type="checkbox" id="lyrics-toggle" aria-controls="lyrics-panel" autocomplete="off"> Lyrics</label>
+                <label><input type="checkbox" id="focus-toggle" autocomplete="off"> Focus</label>
+              </div>
+            </div>
+            <form method="dialog"><button class="btn" aria-label="Minimize full-screen player" autofocus><span data-ic="minimize"></span><span class="player-minimize-label">Minimize</span></button></form>
           </div>
         </header>
       </div>
