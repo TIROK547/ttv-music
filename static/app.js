@@ -36,6 +36,9 @@ const TH = {
   cyberpunk: { viz: ["ring", "bars", "wave", "off"], city: true },
   study: { viz: ["calm", "off"] },
   arcade: { viz: ["ascii", "scope", "off"], band: 0.82, pixelArt: true },
+  minecraft: { viz: ["bars", "scope", "off"], band: 0.78, artwork: "/static/minecraft-cover.svg" },
+  omarchy: { viz: ["scope", "ascii", "off"], band: 0.78 },
+  windows11: { viz: ["wave", "calm", "off"] },
 };
 const THEMES = Object.keys(TH);
 
@@ -156,7 +159,7 @@ function setTheme(n) {
   S.viz = 0;
   LS.set("theme", n);
   document.documentElement.dataset.theme = n;
-  if (TH[n].pixelArt) $("#idle-art").src = pixelArt();
+  if (TH[n].artwork || TH[n].pixelArt) $("#idle-art").src = TH[n].artwork || pixelArt();
   if (currentTrack) {
     for (const img of $$("[data-fallback]")) img.src = fallbackArt(currentTrack);
   }
@@ -238,7 +241,7 @@ function pixelArt() {
   return (sunset = canvas.toDataURL());
 }
 
-const fallbackArt = (t) => TH[S.theme].pixelArt ? pixelArt() : genArt(t);
+const fallbackArt = (t) => TH[S.theme].artwork || (TH[S.theme].pixelArt ? pixelArt() : genArt(t));
 const coverUrl = (t) => mediaUrl("cover", t.id) + "&v=2";
 const coverSrc = (t) => t.cover ? coverUrl(t) : genArt(t);
 

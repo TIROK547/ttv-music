@@ -14,7 +14,7 @@
       window.__CFG={{CONFIG}};
       try {
         const theme = JSON.parse(localStorage.getItem("tw_theme"));
-        if (["terminal", "spotify", "cyberpunk", "study", "arcade"].includes(theme)) {
+        if (["terminal", "spotify", "cyberpunk", "study", "arcade", "minecraft", "omarchy", "windows11"].includes(theme)) {
           document.documentElement.dataset.theme = theme;
         }
       } catch {}
@@ -141,6 +141,9 @@
               <button data-th="cyberpunk" aria-pressed="false"><i></i>Cyberpunk</button>
               <button data-th="study" aria-pressed="false"><i></i>Study</button>
               <button data-th="arcade" aria-pressed="false"><i></i>Arcade</button>
+              <button data-th="minecraft" aria-pressed="false"><i></i>Minecraft</button>
+              <button data-th="omarchy" aria-pressed="false"><i></i>Omarchy</button>
+              <button data-th="windows11" aria-pressed="false"><i></i>Windows 11</button>
             </div>
           </section>
           <section class="settings-section" aria-labelledby="playback-title">
