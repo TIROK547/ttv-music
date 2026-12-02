@@ -853,6 +853,11 @@ const lyricsStatus = $("#lyrics-status");
 const lyricsList = $("#lyrics-lines");
 const lyricsText = $("#lyrics-text");
 let showLyrics = false, allLyrics = false, lyricsKey = null, lyricsRequest = null, lyricCues = [], activeLyric = -2;
+const transitionSelect = $("#lyric-transition");
+const savedTransition = LS.get("lyricTransition", "slide");
+transitionSelect.value = ["slide", "fade", "none"].includes(savedTransition) ? savedTransition : "slide";
+transitionSelect.onchange = () => LS.set("lyricTransition", transitionSelect.value);
+let controlsTimer, ownsFullscreen = false;
 
 function renderLyricWindow(index, animate = false) {
   const previous = lyricCues.findLastIndex((cue, position) => position < index && cue.row);
@@ -866,6 +871,10 @@ function renderLyricWindow(index, animate = false) {
   }
   if (!oldPositions) return;
   for (const row of rows) {
+    if (transitionSelect.value === "fade") {
+      row.animate([{ opacity: 0.25 }, { opacity: 1 }], { duration: 260, easing: "ease-out" });
+      continue;
+    }
     const top = row.getBoundingClientRect().top;
     const shift = oldPositions.has(row) ? oldPositions.get(row) - top : row.offsetHeight * Math.sign(index - activeLyric);
     row.animate([{ transform: `translateY(${shift}px)`, opacity: oldPositions.has(row) ? 1 : 0 },
@@ -879,7 +888,7 @@ function updateLyricLine(time) {
   if (index === activeLyric) return;
   lyricCues[activeLyric]?.row?.removeAttribute("aria-current");
   lyricCues[index]?.row?.setAttribute("aria-current", "true");
-  if (!allLyrics) renderLyricWindow(index, activeLyric !== -2 && !playerMotionPreference.matches);
+  if (!allLyrics) renderLyricWindow(index, activeLyric !== -2 && !playerMotionPreference.matches && transitionSelect.value !== "none");
   activeLyric = index;
 }
 
@@ -896,6 +905,7 @@ lyricsList.ondblclick = toggleAllLyrics;
 
 async function refreshLyrics() {
   lyricsToggle.disabled = !currentTrack;
+  $("#player-share").disabled = !currentTrack;
   const visible = Boolean(currentTrack && showLyrics && fullPlayer.open);
   lyricsToggle.setAttribute("aria-pressed", String(visible));
   fullPlayer.classList.toggle("show-lyrics", visible);
@@ -942,14 +952,56 @@ async function refreshLyrics() {
       lyricsStatus.textContent = result.status === "instrumental" ? "Instrumental track" : "No matching lyrics found";
     }
   } catch {
-    if (!controller.signal.aborted) lyricsStatus.textContent = "Could not load lyrics. Toggle Lyrics to retry.";
+    if (!controller.signal.aborted) lyricsStatus.textContent = "Could not load lyrics. Reopen Focus to retry.";
   }
 }
 
-lyricsToggle.onclick = () => {
-  showLyrics = !showLyrics;
+function hideFocusControls() {
+  clearTimeout(controlsTimer);
+  fullPlayer.classList.remove("controls-visible");
+  if (showLyrics && !$("#share-dialog").open) fullPlayer.focus({ preventScroll: true });
+}
+
+function revealFocusControls() {
+  if (!showLyrics) return;
+  fullPlayer.classList.add("controls-visible");
+  clearTimeout(controlsTimer);
+  controlsTimer = setTimeout(hideFocusControls, 5000);
+}
+
+function leaveFocus() {
+  showLyrics = false;
+  hideFocusControls();
+  if (ownsFullscreen && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  ownsFullscreen = false;
   refreshLyrics();
+}
+
+lyricsToggle.onclick = async () => {
+  if (showLyrics) return leaveFocus();
+  showLyrics = true;
+  refreshLyrics();
+  hideFocusControls();
+  if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+    try {
+      await document.documentElement.requestFullscreen();
+      ownsFullscreen = true;
+      if (!showLyrics) leaveFocus();
+    } catch {}
+  }
 };
+document.addEventListener("fullscreenchange", () => {
+  if (ownsFullscreen && !document.fullscreenElement) leaveFocus();
+});
+fullPlayer.addEventListener("click", (event) => {
+  if (!event.target.closest("#lyrics-toggle")) revealFocusControls();
+});
+fullPlayer.addEventListener("input", revealFocusControls);
+fullPlayer.addEventListener("keydown", (event) => {
+  if (event.key === "Tab") revealFocusControls();
+});
+$("#player-share").onclick = () => openShare(currentTrack);
+$("#share-dialog").addEventListener("close", revealFocusControls);
 
 function playerClipFrom(opener) {
   const { top, right, bottom, left } = opener.getBoundingClientRect();
@@ -996,7 +1048,7 @@ fullPlayer.querySelector("form").addEventListener("submit", minimizeFullPlayer);
 
 fullPlayer.addEventListener("close", () => {
   if (fullPlayer.open) return;
-  refreshLyrics();
+  leaveFocus();
   playerAnimation?.cancel();
   playerAnimation = null;
   playerClosing = false;

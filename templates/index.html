@@ -150,6 +150,14 @@
           <section class="settings-section" aria-labelledby="playback-title">
             <h2 id="playback-title">Playback</h2>
             <div class="playback-setting">
+              <label for="lyric-transition">Lyrics transition</label>
+              <select id="lyric-transition">
+                <option value="slide">Slide</option>
+                <option value="fade">Fade</option>
+                <option value="none">None</option>
+              </select>
+            </div>
+            <div class="playback-setting">
               <label for="sleep-length">Sleep timer</label>
               <div class="setting-controls">
                 <select id="sleep-length">
@@ -232,7 +240,8 @@
         <header class="dialog-head">
           <h2 id="full-player-title">Music player</h2>
           <div class="player-header-actions">
-            <button type="button" class="btn" id="lyrics-toggle" aria-pressed="false" aria-controls="lyrics-panel" disabled>Lyrics</button>
+            <button type="button" class="btn" id="player-share" aria-haspopup="dialog" disabled><span data-ic="share"></span>Share</button>
+            <button type="button" class="btn" id="lyrics-toggle" aria-pressed="false" aria-controls="lyrics-panel" disabled>Focus</button>
             <form method="dialog"><button class="btn" aria-label="Minimize full-screen player" autofocus><span data-ic="minimize"></span>Minimize</button></form>
           </div>
         </header>
