@@ -82,7 +82,7 @@ Player settings are environment variables in Vercel, or in `.env` for local runs
 | `LIBRARY_URL` | required for playback | Public `index.json` URL printed by the sync job. With `CHANNELS`, use an S3 URL ending in `/ttv-music/<channel>/index.json`. |
 | `CHANNELS` | uses one index if unset | Comma-separated public Telegram channel usernames synced to the same S3 bucket |
 | `SITE_NAME` | `TTV Music` | Site name in the page title and navigation |
-| `DEFAULT_THEME` | `terminal` | `terminal`, `spotify`, `cyberpunk`, `study`, `arcade`, `minecraft`, `omarchy`, or `windows11`. Visitors can switch, and their choice is remembered |
+| `DEFAULT_THEME` | `terminal` | `terminal`, `spotify`, `cyberpunk`, `study`, `arcade`, `minecraft`, `omarchy`, `windows11`, or `vicecity`. Visitors can switch, and their choice is remembered |
 | `FOOTER_TEXT` | empty | Text shown in the footer |
 | `FOOTER_LINKS` | empty | Footer links as `Label\|URL`, comma separated. Only `http(s)` links are accepted |
 | `MAX_USERS_PER_HOUR` | `20` | Distinct visitors (by IP) allowed per function instance within a rolling hour; use `0` to disable |

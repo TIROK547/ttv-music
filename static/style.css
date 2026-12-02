@@ -16,6 +16,39 @@
   --head: system-ui, sans-serif;
   --mono: ui-monospace, Menlo, Consolas, monospace;
 }
+[data-theme="vicecity"] {
+  --bg: #19132b;
+  --panel: #2a1c39;
+  --line: #694567;
+  --tx: #fff3ef;
+  --dim: #d7bdd7;
+  --a-rgb: 255, 139, 192;
+  --b-rgb: 102, 233, 216;
+  --on-a: #34132b;
+  --radius: 12px;
+}
+[data-theme="vicecity"] body {
+  background: radial-gradient(ellipse at 82% 0%, #492547, transparent 56%), var(--bg);
+}
+[data-theme="vicecity"] .brand, [data-theme="vicecity"] .page-head h1 {
+  font-style: italic;
+  color: #ffbdd6;
+}
+[data-theme="vicecity"] .navigation a[aria-current="page"] {
+  box-shadow: inset 3px 0 rgb(var(--b-rgb));
+}
+[data-theme="vicecity"] .shell + .dock {
+  border-image: linear-gradient(90deg, #ffae83, #ff8bc0 48%, #66e9d8) 1;
+}
+[data-theme="vicecity"] #idle-art[src] {
+  display: block;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+[data-th="vicecity"] i { background: linear-gradient(145deg, #ffae83, #ff8bc0 52%, #48baa9); }
 [data-theme="omarchy"] {
   --bg: #1a1b26;
   --panel: #202231;
@@ -796,6 +829,19 @@ input[type="range"] { margin: 0; min-width: 0; min-height: 24px; accent-color: v
   background: #eee7d9;
 }
 [data-theme="study"] .stage { border-radius: 7px; }
+.now-panel .stage:is([data-visualizer="calm"], [data-visualizer="ring"]) {
+  border-radius: 50%;
+  aspect-ratio: 1;
+}
+.stage:is([data-visualizer="calm"], [data-visualizer="ring"]) .art-expand {
+  place-items: end center;
+  border-radius: inherit;
+}
+.stage[data-visualizer="calm"] #viz { background: radial-gradient(circle closest-side, transparent 62%, #10121852); }
+.stage:is([data-visualizer="bars"], [data-visualizer="scope"], [data-visualizer="ascii"], [data-visualizer="wave"]) #viz {
+  background: linear-gradient(transparent 62%, #10121866);
+}
+.stage[data-visualizer="off"] #viz { visibility: hidden; }
 [data-theme="study"] #list > li { min-height: 50px; }
 [data-theme="study"] .track-play { font-family: Georgia, serif; }
 [data-theme="study"] .track-play .th { width: 29px; height: 29px; }
@@ -1347,6 +1393,49 @@ html:has(#full-player[open]) { overflow: hidden; }
   [data-theme="arcade"] .navigation a { min-height: 38px; padding-inline: 7px; }
   [data-theme="arcade"] .library-page .now-panel { position: static; }
   [data-theme="arcade"] .shell + .dock { inset-inline: 4px; }
+}
+
+select { max-width: 100%; }
+select option { background: var(--panel); color: var(--tx); }
+.dialog-head, .player-header-actions { flex-wrap: wrap; }
+.seg button { overflow-wrap: anywhere; }
+#track-menu { width: min(15rem, calc(100vw - 16px)); max-height: calc(100dvh - 16px); overflow-y: auto; }
+#track-menu :is(button, a) { white-space: normal; padding-block: .4em; }
+.track-menu-title { white-space: normal; overflow-wrap: anywhere; }
+
+@media (max-width: 700px), (pointer: coarse) and (max-height: 550px) {
+  .shell { margin-bottom: calc(var(--measured-dock, var(--dock-height)) + 8px); }
+  html { scroll-padding-bottom: calc(var(--measured-dock, var(--dock-height)) + 8px); }
+  .shell + #deck {
+    height: auto;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "track buttons" "progress progress" "extras extras";
+    padding-inline: max(8px, env(safe-area-inset-left)) max(8px, env(safe-area-inset-right));
+  }
+  .shell + #deck .transport { display: contents; }
+  .shell + #deck .tr { grid-area: buttons; gap: 2px; }
+  .shell + #deck .bar { grid-area: progress; }
+  #deck .ex { width: 100%; justify-content: center; flex-wrap: wrap; }
+  #deck .vol { flex: 1 1 8rem; max-width: 20rem; }
+  #deck #vol { flex: 1; width: auto; min-width: 5.5rem; height: 44px; }
+  #deck .ex .ib, #deck .tr .ib { min-width: 44px; min-height: 44px; }
+  #deck #seek { min-height: 32px; }
+  .navigation { min-width: 0; max-width: 100%; overflow-x: auto; }
+  #full-player { overflow-y: auto; }
+  #full-player .full-player-content { height: auto; min-height: 100%; grid-template-rows: auto minmax(10rem, 1fr) auto; }
+  #full-player .lyrics-panel { max-height: max(12rem, 44dvh); }
+  #full-player .stage { max-height: min(38dvh, 360px); }
+}
+
+@media (max-width: 440px) {
+  .library-tools { grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); }
+  .library-tools .btn { white-space: normal; }
+  .seg { grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); }
+}
+
+@media (pointer: coarse) and (orientation: landscape) and (min-width: 600px) and (max-height: 550px) {
+  .shell + #deck { grid-template-columns: minmax(0, 1fr) auto minmax(16rem, 1.5fr); grid-template-areas: "track buttons extras" "progress progress progress"; }
+  #full-player #deck { width: 100%; grid-template-columns: minmax(0, 1fr) minmax(16rem, 1fr); align-items: center; }
 }
 
 @media (prefers-reduced-motion: no-preference) {

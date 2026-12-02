@@ -33,12 +33,13 @@ const MONO = 'ui-monospace,Menlo,Consolas,"Courier New",monospace';
 const TH = {
   terminal: { viz: ["ascii", "scope", "off"], band: 0.74, pixelArt: true },
   spotify: { viz: ["bars", "off"], band: 0.89 },
-  cyberpunk: { viz: ["ring", "bars", "wave", "off"], city: true },
+  cyberpunk: { viz: ["bars", "ring", "wave", "off"], city: true },
   study: { viz: ["calm", "off"] },
   arcade: { viz: ["ascii", "scope", "off"], band: 0.82, pixelArt: true },
   minecraft: { viz: ["bars", "scope", "off"], band: 0.78, artwork: "/static/minecraft-cover.svg" },
   omarchy: { viz: ["scope", "ascii", "off"], band: 0.78 },
   windows11: { viz: ["wave", "calm", "off"] },
+  vicecity: { viz: ["wave", "bars", "off"], artwork: "/static/vice-city.webp" },
 };
 const THEMES = Object.keys(TH);
 
@@ -156,7 +157,7 @@ let CA = "255,176,0",
 function setTheme(n) {
   if (!THEMES.includes(n)) n = THEMES.includes(CFG.theme) ? CFG.theme : "terminal";
   S.theme = n;
-  S.viz = 0;
+  selectVisualizer(0);
   LS.set("theme", n);
   document.documentElement.dataset.theme = n;
   if (TH[n].artwork || TH[n].pixelArt) $("#idle-art").src = TH[n].artwork || pixelArt();
@@ -624,9 +625,16 @@ $("#rep").onclick = () => {
 $("#fav").onclick = () => {
   if (cur !== null) toggleFav(cur);
 };
+function selectVisualizer(index) {
+  S.viz = index;
+  const mode = TH[S.theme].viz[index];
+  $(".stage").dataset.visualizer = mode;
+  $("#vizb").setAttribute("aria-label", `Change visualizer (current: ${mode})`);
+}
+
 $("#vizb").onclick = () => {
   const M = TH[S.theme].viz;
-  S.viz = (S.viz + 1) % M.length;
+  selectVisualizer((S.viz + 1) % M.length);
   toast("Visualizer: " + M[S.viz]);
 };
 function setVol(v) {
@@ -830,6 +838,11 @@ const fullPlayer = $("#full-player");
 const nowPanel = $(".now-panel");
 const panelHome = nowPanel.parentElement;
 const playerDock = $("#deck");
+new ResizeObserver(() => {
+  if (!fullPlayer.open && playerDock.offsetHeight) {
+    document.documentElement.style.setProperty("--measured-dock", playerDock.offsetHeight + "px");
+  }
+}).observe(playerDock);
 const dockExpand = $("#dock-expand");
 const playerMotionPreference = matchMedia("(prefers-reduced-motion: reduce)");
 const fullPlayerClip = "inset(0% 0% 0% 0% round 0px)";
@@ -1241,7 +1254,7 @@ function drawViz(d, t) {
   c.lineCap = "round";
   if (mode === "ring") {
     const N = 84,
-      r0 = w * 0.365,
+      r0 = Math.min(w, h) * 0.405,
       half = N / 2;
     c.lineWidth = w * 0.0085;
     c.shadowBlur = 10 * VK;
@@ -1254,7 +1267,7 @@ function drawViz(d, t) {
           bin = 2 + Math.floor(Math.pow(j / half, 1.5) * 200),
           v = f[bin] / 255;
         const a = (i / N) * Math.PI * 2 - Math.PI / 2,
-          len = 2 * VK + v * w * 0.1;
+          len = (0.008 + v * 0.075) * Math.min(w, h);
         c.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
         c.lineTo(cx + Math.cos(a) * (r0 + len), cy + Math.sin(a) * (r0 + len));
       }
@@ -1264,17 +1277,17 @@ function drawViz(d, t) {
     c.lineWidth = VK * 1.5;
     c.strokeStyle = `rgba(${CB},${0.35 + E * 0.5})`;
     c.beginPath();
-    c.arc(cx, cy, r0 - 8 * VK - E * 10 * VK, 0, 7);
+    c.arc(cx, cy, r0 * (0.94 - E * 0.04), 0, Math.PI * 2);
     c.stroke();
     c.setLineDash([3 * VK, 12 * VK]);
     c.lineDashOffset = -t * 0.02;
     c.strokeStyle = `rgba(${CA},.7)`;
     c.beginPath();
-    c.arc(cx, cy, r0 - 22 * VK, 0, 7);
+    c.arc(cx, cy, r0 * 0.84, 0, Math.PI * 2);
     c.stroke();
     c.setLineDash([]);
   } else if (mode === "bars" && !band) {
-    const N = 56,
+    const N = Math.max(10, Math.min(56, Math.round(w / (6 * VK)))),
       bw = w / N;
     const g = c.createLinearGradient(0, h, 0, h * 0.45);
     g.addColorStop(0, `rgb(${CA})`);
@@ -1284,7 +1297,7 @@ function drawViz(d, t) {
     c.shadowColor = `rgb(${CB})`;
     for (let i = 0; i < N; i++) {
       const v = f[2 + Math.floor(Math.pow(i / N, 1.6) * 220)] / 255,
-        bh = Math.max(2 * VK, v * h * 0.5);
+        bh = Math.max(VK, v * h * 0.36);
       c.fillRect(i * bw + bw * 0.15, h - bh, bw * 0.7, bh);
     }
     c.shadowBlur = 0;
@@ -1292,22 +1305,22 @@ function drawViz(d, t) {
     // spotify: rounded bars in the band under the cover
     const top = h * band,
       mh = h - top - 2 * VK,
-      N = 34,
+      N = Math.max(8, Math.min(34, Math.round(w / (5 * VK)))),
       bw = w / N;
     c.fillStyle = `rgb(${CA})`;
     c.beginPath();
     for (let i = 0; i < N; i++) {
       const v = f[2 + Math.floor(Math.pow(i / N, 1.6) * 200)] / 255,
-        bh = Math.max(3 * VK, v * mh),
+        bh = Math.max(VK, v * mh),
         x = i * bw + bw * 0.2;
-      c.roundRect
+      c.roundRect && S.theme !== "minecraft"
         ? c.roundRect(x, h - bh - 2 * VK, bw * 0.6, bh, bw * 0.3)
         : c.rect(x, h - bh - 2 * VK, bw * 0.6, bh);
     }
     c.fill();
   } else if (mode === "ascii") {
     // terminal: block characters
-    const fs = Math.max(10, Math.round(w / 52));
+    const fs = Math.max(4 * VK, Math.min(12 * VK, Math.round(w / 34)));
     c.font = `${fs}px ${MONO}`;
     c.textBaseline = "alphabetic";
     const cw = c.measureText("█").width || fs * 0.6,
@@ -1328,9 +1341,9 @@ function drawViz(d, t) {
       }
     }
   } else if (mode === "scope") {
-    wave(d, h * (band + (1 - band) / 2), h * (1 - band) * 0.45, false, false);
+    wave(d, h * (band + (1 - band) / 2), h * (1 - band) * 0.42, false, false);
   } else if (mode === "wave") {
-    wave(d, cy, h * 0.32, true, true);
+    wave(d, h * 0.78, h * 0.18, true, true);
   } else if (mode === "calm") {
     for (let i = 0; i < 3; i++) {
       c.strokeStyle = `rgba(${CA},${0.24 - i * 0.06})`;
@@ -1339,10 +1352,7 @@ function drawViz(d, t) {
       c.arc(
         cx,
         cy,
-        w * 0.27 +
-          i * w * 0.035 +
-          E * w * 0.03 * (i + 1) +
-          Math.sin(t * 0.0007 + i) * w * 0.006,
+        Math.min(w, h) * (0.37 + i * 0.041 + E * 0.016 + Math.sin(t * 0.0007 + i) * 0.004),
         0,
         7,
       );
@@ -1475,6 +1485,7 @@ async function load(poll) {
 /* ---------- track actions ---------- */
 const trackMenu = $("#track-menu");
 let menuTrack;
+let menuAnchor;
 
 function openTrackMenu(track, opener) {
   if (!track) return;
@@ -1483,13 +1494,23 @@ function openTrackMenu(track, opener) {
   $("#track-download").href = mediaUrl("download", track.id);
   $("#queue-next-label").textContent = queuedNext === track.id ? "Remove from next" : "Play next";
   trackMenu.showModal();
-  const anchor = opener.getBoundingClientRect();
+  menuAnchor = opener;
+  positionTrackMenu();
+}
+
+function positionTrackMenu() {
+  if (!trackMenu.open) return;
+  if (!menuAnchor?.isConnected) return trackMenu.close();
+  const anchor = menuAnchor.getBoundingClientRect();
   const { width, height } = trackMenu.getBoundingClientRect();
-  const bottom = Math.min(innerHeight - 8, playerDock.getBoundingClientRect().top - 4);
+  const bottom = Math.min(innerHeight - 8, Math.max(height + 8, playerDock.getBoundingClientRect().top - 4));
   trackMenu.style.left = Math.max(8, Math.min(anchor.right - width, innerWidth - width - 8)) + "px";
   trackMenu.style.top = Math.max(8, anchor.bottom + height + 4 <= bottom
     ? anchor.bottom + 4 : Math.min(anchor.top - height - 4, bottom - height)) + "px";
 }
+
+addEventListener("resize", positionTrackMenu);
+new ResizeObserver(positionTrackMenu).observe(trackMenu);
 
 trackMenu.onclick = (event) => {
   if (event.target === trackMenu || event.target.closest("#track-download")) trackMenu.close();
