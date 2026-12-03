@@ -26,6 +26,12 @@ const CFG = Object.assign(
   },
   window.__CFG || {},
 );
+const appVersion = document.currentScript.dataset.version;
+const offlineWorker = navigator.serviceWorker
+  ?.register("/sw.js?v=" + appVersion)
+  .then(() => navigator.serviceWorker.ready)
+  .then((registration) => registration.active)
+  .catch(() => navigator.serviceWorker.controller);
 const REDUCED = matchMedia("(prefers-reduced-motion:reduce)").matches;
 const MONO = 'ui-monospace,Menlo,Consolas,"Courier New",monospace';
 
@@ -280,6 +286,7 @@ function initAudio() {
 function unlock() {
   if (unlocked) return;
   unlocked = true;
+  if (offlineWorker) navigator.storage?.persist?.().catch(() => {});
   const o = A[1 - ai];
   o.src = SILENT;
   o.play()
@@ -547,6 +554,7 @@ function render() {
   }).join("");
   const unavailable = [...enabled].filter((id) => missingChannels.includes(id));
   $("#st").textContent = [
+    usingSavedList ? "Showing saved library." : "",
     loadError || (lastTrackList === undefined ? "Loading tracks…" :
       V.length ? (available.length === V.length ? "" : `${V.length} of ${available.length} tracks`) :
       available.length ? "No tracks match." : "No tracks in the selected channels yet."),
@@ -723,7 +731,7 @@ A.forEach((a) => {
     const rowAction = $("#list .cur .track-play");
     if (rowAction && currentTrack) rowAction.ariaLabel = trackActionLabel(currentTrack);
     $("#pp").classList.remove("buf");
-    toast("Could not load this track");
+    toast(navigator.onLine ? "Could not load this track" : "This track is unavailable offline");
   });
   a.onended = g(() => {
     if (refreshSleepTimer()) return;
@@ -1509,8 +1517,37 @@ function frame(t) {
   }
 }
 
+/* ---------- offline storage ---------- */
+const cacheLimit = $("#cache-limit");
+const cacheStatus = $("#cache-status");
+let savedCacheLimit = cacheLimit.value;
+
+function requestCacheLimit(limit) {
+  const worker = navigator.serviceWorker?.controller;
+  if (worker && new URL(worker.scriptURL).searchParams.get("v") === appVersion) {
+    cacheLimit.disabled = true;
+    worker.postMessage({ type: "cache-limit", limit });
+  }
+}
+
+navigator.serviceWorker?.addEventListener("message", ({ data }) => {
+  if (data?.type !== "cache-limit") return;
+  if (data.limit !== undefined) savedCacheLimit = String(data.limit);
+  cacheLimit.value = savedCacheLimit;
+  cacheLimit.disabled = data.failed && !data.setting;
+  cacheStatus.hidden = !data.failed;
+  cacheStatus.textContent = data.setting ? "Could not save the cache limit. Try again." : "Offline storage is unavailable.";
+});
+navigator.serviceWorker?.addEventListener("controllerchange", () => requestCacheLimit());
+if (offlineWorker) offlineWorker.then(() => requestCacheLimit());
+else {
+  cacheStatus.hidden = false;
+  cacheStatus.textContent = "Offline storage is unavailable.";
+}
+cacheLimit.onchange = () => requestCacheLimit(Number(cacheLimit.value));
+
 /* ---------- channels and data ---------- */
-let lastTrackList, loadError = "", missingChannels = [], loading = false;
+let lastTrackList, loadError = "", missingChannels = [], loading = false, usingSavedList = false;
 function channelLink(id, icon) {
   return `<a href="https://t.me/${encodeURIComponent(id)}" target="_blank" rel="noopener">${icon ? ic("telegram") : ""}@${esc(id)}</a>`;
 }
@@ -1551,18 +1588,35 @@ async function load(poll) {
   if (loading) return;
   loading = true;
   try {
-    const response = await fetch("/api/tracks", poll ? { headers: { "X-Poll": "1" } } : undefined);
+    const url = "/api/tracks";
+    const cache = await window.caches?.open("tw-library").catch(() => null);
+    const saved = await cache?.match(url).catch(() => null);
+    let response;
+    try {
+      response = await fetch(url, {
+        headers: poll ? { "X-Poll": "1" } : undefined,
+        signal: saved ? AbortSignal.timeout?.(4000) : undefined,
+      });
+    } catch (error) {
+      if (!saved) throw error;
+      response = saved;
+    }
+    if (!response.ok && saved) response = saved;
     if (!response.ok) {
       const problem = await response.json().catch(() => ({}));
       throw new Error(problem.error === "busy"
         ? "The server is at its hourly listener limit. Try again later."
         : problem.detail || "Could not load tracks.");
     }
+    const fromCache = response === saved;
     const missing = (response.headers.get("X-Unavailable-Channels") || "").split(",").filter(Boolean);
-    const data = await response.text();
-    const changed = data !== lastTrackList || missing.join(",") !== missingChannels.join(",") || loadError;
+    const data = await response.clone().text();
+    const changed = data !== lastTrackList || missing.join(",") !== missingChannels.join(",") ||
+      fromCache !== usingSavedList || loadError;
     if (changed) {
       const items = JSON.parse(data);
+      if (!Array.isArray(items)) throw new Error("Could not load tracks.");
+      usingSavedList = fromCache;
       let newChannel = false;
       for (const t of items) {
         if (!channels.has(t.channel)) {
@@ -1599,6 +1653,9 @@ async function load(poll) {
           deck(t);
         }
       }
+    }
+    if (cache && !fromCache && (!missing.length || !saved)) {
+      await cache.put(url, response).catch(() => {});
     }
   } catch (error) {
     if (!poll || lastTrackList === undefined) {
@@ -1753,7 +1810,15 @@ function recordListening(a) {
   listening.seconds += advanced;
   listening.days[day] = (listening.days[day] || 0) + advanced;
   item.seconds += advanced;
-  if (!playCounted) item.plays++;
+  if (!playCounted) {
+    item.plays++;
+    if (offlineWorker) {
+      const [channel, id] = track.id.split(":");
+      const duration = durationOf(track) || a.duration;
+      offlineWorker.then((worker) => worker?.postMessage({ type: "track-played", channel, id, duration }))
+        .catch(() => {});
+    }
+  }
   playCounted = true;
   dirty = true;
   if (sample.time - lastSave >= 4000) saveListening();
@@ -1907,4 +1972,5 @@ showChannelOptions();
 updateChannelLinks();
 renderSharedTrack();
 load();
+addEventListener("online", () => load());
 setInterval(() => load(true), 300000);

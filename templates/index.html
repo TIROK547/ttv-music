@@ -8,6 +8,7 @@
     <title>{{SITE_NAME}}</title>
     <link rel="icon" type="image/png" href="/static/icon.png">
     <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
+    <link rel="manifest" href="/manifest.webmanifest">
     <link rel="apple-touch-icon" href="/static/icon.png">
     <link rel="stylesheet" href="/static/style.css?v={{V}}">
     <script>
@@ -19,7 +20,7 @@
         }
       } catch {}
     </script>
-    <script src="/static/app.js?v={{V}}" defer></script>
+    <script src="/static/app.js?v={{V}}" data-version="{{V}}" defer></script>
   </head>
   <body>
     <canvas id="bg" aria-hidden="true"></canvas>
@@ -186,6 +187,24 @@
                 <output id="crossfade-value" for="crossfade">Off</output>
               </div>
               <p id="crossfade-note" hidden>Crossfade is unavailable in this browser.</p>
+            </div>
+          </section>
+          <section class="settings-section" aria-labelledby="offline-title">
+            <h2 id="offline-title">Offline storage</h2>
+            <div class="playback-setting">
+              <label for="cache-limit">Audio cache limit</label>
+              <select id="cache-limit" aria-describedby="cache-hint" disabled>
+                <option value="500000000">500 MB</option>
+                <option value="1000000000">1 GB</option>
+                <option value="2000000000">2 GB</option>
+                <option value="3000000000" selected>3 GB</option>
+                <option value="5000000000">5 GB</option>
+                <option value="10000000000">10 GB</option>
+                <option value="20000000000">20 GB</option>
+                <option value="Infinity">No limit</option>
+              </select>
+              <p id="cache-hint">Audio is saved as you listen. Lowering the limit removes the least-played audio first. Browser storage limits still apply.</p>
+              <p id="cache-status" role="status" hidden></p>
             </div>
           </section>
           <section class="settings-section" aria-labelledby="channels-title">

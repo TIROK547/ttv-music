@@ -16,7 +16,7 @@ import qrcode
 from qrcode.image.pure import PyPNGImage
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import AnyHttpUrl
 
@@ -58,8 +58,7 @@ FOOTER_LINKS = os.getenv("FOOTER_LINKS", "")  # "Label|https://url,Label 2|https
 BASE = Path(__file__).resolve().parent
 PAGE = (BASE / "templates" / "index.html").read_text(encoding="utf-8")
 ASSET_VERSION = hashlib.sha256(
-    (BASE / "static" / "style.css").read_bytes()
-    + (BASE / "static" / "app.js").read_bytes()
+    PAGE.encode() + b"".join((BASE / "static" / name).read_bytes() for name in ("style.css", "app.js", "sw.js"))
 ).hexdigest()[:12]
 MAX_USERS = max(0, int(os.getenv("MAX_USERS_PER_HOUR", "20")))
 ON_VERCEL = os.getenv("VERCEL") == "1"
@@ -322,6 +321,28 @@ async def index(request: Request):
         .replace("{{CONFIG}}", json.dumps(cfg).replace("<", "\\u003c"))
     )
     return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/sw.js", include_in_schema=False)
+async def service_worker():
+    return FileResponse(BASE / "static" / "sw.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/manifest.webmanifest", include_in_schema=False)
+async def web_manifest():
+    return JSONResponse({
+        "name": SITE_NAME,
+        "short_name": SITE_NAME,
+        "start_url": "/",
+        "scope": "/",
+        "display": "standalone",
+        "background_color": "#15130f",
+        "theme_color": "#15130f",
+        "icons": [
+            {"src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml"},
+            {"src": "/static/icon.png", "sizes": "1024x1024", "type": "image/png"},
+        ],
+    }, media_type="application/manifest+json")
 
 
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
