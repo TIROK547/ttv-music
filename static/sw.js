@@ -2,7 +2,7 @@ const VERSION = new URL(self.location.href).searchParams.get("v");
 const SHELL_PREFIX = "tw-shell-";
 const SHELL = SHELL_PREFIX + VERSION;
 const LYRICS = "tw-lyrics";
-const DEFAULT_AUDIO_LIMIT = 3_000_000_000;
+const DEFAULT_AUDIO_LIMIT = 1_000_000_000;
 
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
@@ -22,6 +22,7 @@ self.addEventListener("activate", (event) => {
     for (const key of await caches.keys()) {
       if (key.startsWith(SHELL_PREFIX) && key !== SHELL) await caches.delete(key);
     }
+    await openAudioDB().then((db) => applyCacheLimit(db)).catch(() => {});
     await self.clients.claim();
   })());
 });
@@ -234,6 +235,22 @@ async function downloadAudio(db, url) {
   });
 }
 
+function applyCacheLimit(db, limit) {
+  return trackWrite(db, ["settings", "tracks", "audio"], (tx) => {
+    const settings = tx.objectStore("settings");
+    if (limit !== undefined) settings.put(limit, "limit");
+    const saved = settings.get("limit");
+    saved.onsuccess = () => {
+      const currentLimit = saved.result ?? DEFAULT_AUDIO_LIMIT;
+      if (currentLimit === Infinity) return;
+      const lookup = tx.objectStore("tracks").getAll();
+      lookup.onsuccess = () => {
+        removeAudio(tx, audioToEvict(lookup.result.filter((track) => track.size > 0), currentLimit));
+      };
+    };
+  });
+}
+
 async function cacheLimitMessage(event) {
   const { limit } = event.data;
   const setting = limit !== undefined;
@@ -241,14 +258,7 @@ async function cacheLimitMessage(event) {
     const db = await openAudioDB();
     if (setting) {
       if (limit !== Infinity && (!Number.isSafeInteger(limit) || limit <= 0)) throw new Error("Invalid limit");
-      await trackWrite(db, ["settings", "tracks", "audio"], (tx) => {
-        tx.objectStore("settings").put(limit, "limit");
-        if (limit === Infinity) return;
-        const lookup = tx.objectStore("tracks").getAll();
-        lookup.onsuccess = () => {
-          removeAudio(tx, audioToEvict(lookup.result.filter((track) => track.size > 0), limit));
-        };
-      });
+      await applyCacheLimit(db, limit);
     }
     const saved = await readEntry(db, "settings", "limit");
     event.source?.postMessage({ type: "cache-limit", limit: saved ?? DEFAULT_AUDIO_LIMIT });
