@@ -262,7 +262,7 @@ function pixelArt() {
 }
 
 const fallbackArt = (t) => TH[S.theme].artwork || (TH[S.theme].pixelArt ? pixelArt() : genArt(t));
-const coverUrl = (t) => mediaUrl("cover", t.id) + "&v=2";
+const coverUrl = (t) => `${mediaUrl("cover", t.id)}&v=${encodeURIComponent(t.cover_revision || "2")}`;
 const coverSrc = (t) => t.cover ? coverUrl(t) : genArt(t);
 
 /* ---------- audio graph ---------- */

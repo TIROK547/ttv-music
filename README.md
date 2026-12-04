@@ -40,7 +40,7 @@ It includes a searchable player, public Explore playlists, optional accounts, an
 
 For an existing deployment, add the old channels in Admin and run a sync into the private bucket before switching production to Supabase. If old copies were publicly accessible, remove or secure the old public objects and invalidate any CDN cache before relying on channel privacy. The managed sync does not modify the old bucket. An owner's visibility change or account deletion takes effect immediately for new app requests; already issued media URLs expire within five minutes, and deleted channels' storage objects are purged by the next successful sync. Making a channel private on TTV Music does not change its visibility on Telegram.
 
-Offline audio caching works in account mode too, with the size limit in **Settings → Storage**. Because channel permissions can change, a saved copy is only played after the server confirms access, and the cache is cleared when you sign out or switch accounts. Offline, saved tracks play without that check. Guest follows, favorites, and listening history stay in the browser; signing in starts a separate account library and syncs new listening activity. The signed-in profile displays up to the latest 200 sessions.
+Offline audio and cover art caching work in account mode too, with the audio size limit in **Settings → Storage**. While online, the app confirms access before using a saved copy and clears the cache when you sign out or switch accounts. Offline, saved audio and covers can be used without that check. Guest follows, favorites, and listening history stay in the browser; signing in starts a separate account library and syncs new listening activity. The signed-in profile displays up to the latest 200 sessions.
 
 ## Deploy to Vercel without a database
 
@@ -171,7 +171,7 @@ automatic crossfade length. Crossfade starts at Off and is unavailable on iOS.
 A shared track is playable even if its channel is outside the recipient's
 library selection, as long as that channel is still configured on the server.
 
-**Profile** shows playback time, recent plays, listening streaks, your rotation, and session history. Guest history stays on that device. A signed-in profile uses your account's history across devices. **Settings → Storage → Clear cache** removes stored audio, lyrics, and library copies while keeping your settings and activity.
+**Profile** shows playback time, recent plays, listening streaks, your rotation, and session history. Guest history stays on that device. A signed-in profile uses your account's history across devices. Cover art is saved as it loads when the storage host allows cross-origin GET requests. **Settings → Storage → Clear cache** removes stored audio, cover art, lyrics, and library copies while keeping your settings and activity.
 
 ## Visitor limit
 

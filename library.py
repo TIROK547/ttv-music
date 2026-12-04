@@ -14,6 +14,7 @@ class Track(BaseModel):
 
 class ChannelTrack(Track):
     channel: str
+    cover_revision: str = ""
 
 
 class PublishedTrack(Track):

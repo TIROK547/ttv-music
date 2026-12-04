@@ -1,7 +1,9 @@
 const VERSION = new URL(self.location.href).searchParams.get("v");
 const SHELL_PREFIX = "tw-shell-";
 const SHELL = SHELL_PREFIX + VERSION;
+const COVERS = "tw-covers";
 const LYRICS = "tw-lyrics";
+const MAX_COVERS = 512;
 const DEFAULT_AUDIO_LIMIT = 1_000_000_000;
 
 self.addEventListener("install", (event) => {
@@ -40,6 +42,8 @@ self.addEventListener("fetch", (event) => {
       event.respondWith(caches.match(request, { cacheName: SHELL })
         .catch(() => undefined)
         .then((cached) => cached || fetch(request)));
+    } else if (/^\/api\/(media\/)?cover\/\d+$/.test(url.pathname) && url.searchParams.has("channel")) {
+      event.respondWith(serveCover(event, url.pathname.startsWith("/api/media/")));
     } else if (/^\/api\/lyrics\/\d+$/.test(url.pathname)) {
       event.respondWith(loadLyrics(url).then((response) => response.clone()));
     }
@@ -59,6 +63,46 @@ async function navigate(request) {
 
 const pendingLyrics = new Map();
 let cacheEpoch = 0;
+
+async function canUseSavedMedia(url) {
+  // A redirect confirms access. If the server can't be reached, use the offline copy.
+  try {
+    const check = await fetch(url, {
+      method: "HEAD", redirect: "manual", cache: "no-store", signal: AbortSignal.timeout?.(4000),
+    });
+    return check.type === "opaqueredirect" || check.ok;
+  } catch {
+    return true;
+  }
+}
+
+async function saveCover(cache, request, response) {
+  await cache.put(request, response);
+  const keys = await cache.keys();
+  await Promise.all(keys.slice(0, -MAX_COVERS).map((key) => cache.delete(key)));
+}
+
+async function serveCover(event, managed) {
+  const { request } = event;
+  const epoch = cacheEpoch;
+  const cache = await caches.open(COVERS).catch(() => null);
+  if (!cache) return fetch(request);
+  const saved = await cache.match(request).catch(() => undefined);
+  if (saved) {
+    const allowed = !managed || await canUseSavedMedia(request.url);
+    if (epoch !== cacheEpoch) return fetch(request);
+    if (allowed) return saved;
+    await cache.delete(request).catch(() => {});
+  }
+
+  // Inspect the image response before saving; older buckets may only allow ordinary image loads.
+  const response = await fetch(request, { mode: "cors", credentials: "same-origin" })
+    .catch(() => fetch(request));
+  if (epoch === cacheEpoch && response.status === 200 && /^image\//i.test(response.headers.get("Content-Type"))) {
+    event.waitUntil(saveCover(cache, request, response.clone()).catch(() => {}));
+  }
+  return response;
+}
 
 function loadLyrics(url) {
   const key = new URL(url);
@@ -117,18 +161,12 @@ async function serveAudio(request, managed) {
     audio = await readEntry(db, "audio", request.url);
   } catch {}
   if (!audio) return fetch(request);
-  if (managed) {
-    // Permissions can change, so confirm access before using a saved copy. Offline, the copy is used.
-    try {
-      const check = await fetch(request.url, { method: "HEAD", redirect: "manual", signal: AbortSignal.timeout?.(4000) });
-      if (check.type !== "opaqueredirect" && !check.ok) {
-        await trackWrite(db, ["audio", "tracks"], (tx) => {
-          tx.objectStore("audio").delete(request.url);
-          tx.objectStore("tracks").delete(request.url);
-        }).catch(() => {});
-        return fetch(request);
-      }
-    } catch {}
+  if (managed && !(await canUseSavedMedia(request.url))) {
+    await trackWrite(db, ["audio", "tracks"], (tx) => {
+      tx.objectStore("audio").delete(request.url);
+      tx.objectStore("tracks").delete(request.url);
+    }).catch(() => {});
+    return fetch(request);
   }
   return audioResponse(audio, request);
 }
@@ -289,6 +327,7 @@ self.addEventListener("message", (event) => {
   if (event.data?.type === "clear-cache") {
     cacheEpoch++;
     event.waitUntil(Promise.all([
+      caches.delete(COVERS),
       caches.delete(LYRICS),
       openAudioDB().then((db) => trackWrite(db, ["tracks", "audio"], (tx) => {
         tx.objectStore("tracks").clear();

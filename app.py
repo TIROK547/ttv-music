@@ -327,7 +327,10 @@ async def list_tracks(request: Request, response: Response, channel: str | None 
 
 def tracks_from(libraries):
     items = [
-        {**track.model_dump(), "channel": library.channel}
+        {
+            **track.model_dump(), "channel": library.channel,
+            "cover_revision": hashlib.sha256(str(track.cover_url).encode()).hexdigest()[:12] if track.cover_url else "",
+        }
         for library in libraries for track in library.tracks.values()
     ]
     return sorted(items, key=lambda track: track["date"], reverse=True)
