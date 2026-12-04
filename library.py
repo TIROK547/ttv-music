@@ -14,6 +14,7 @@ class Track(BaseModel):
 
 class ChannelTrack(Track):
     channel: str
+    cover_revision: str = ""
 
 
 class PublishedTrack(Track):
@@ -26,4 +27,5 @@ class Library(BaseModel):
     channel: str = Field(pattern=r"^[a-z0-9_]+$")
     channel_title: str
     tracks: dict[int, PublishedTrack]
-    archive_url: AnyHttpUrl
+    archive_url: AnyHttpUrl | None = None
+    photo_url: AnyHttpUrl | None = None

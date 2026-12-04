@@ -8,7 +8,7 @@ import re
 import shutil
 import zipfile
 from base64 import b64encode
-from contextlib import closing
+from contextlib import closing, nullcontext, redirect_stdout
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -19,6 +19,7 @@ from urllib.request import urlopen
 from uuid import uuid4
 
 import boto3
+import psycopg
 from boto3.s3.transfer import TransferConfig
 from botocore.config import Config
 from botocore.exceptions import ReadTimeoutError
@@ -31,6 +32,7 @@ from telethon.tl.types import Channel, InputMessagesFilterMusic, Message
 from cover_art import embedded_cover, read_embedded_cover, thumbnail_edge
 from library import Library, PublishedTrack
 from media_duration import duration_of, read_duration
+from storage import channel_prefix
 
 PART_SIZE = 32 * 1024 * 1024
 LIST_PAGE_SIZE = 100
@@ -54,8 +56,9 @@ def add_delete_content_md5(request, **_):
 
 
 class S3Bucket:
-    def __init__(self, endpoint: str, name: str, region: str, access_key: str, secret_key: str):
+    def __init__(self, endpoint: str, name: str, region: str, access_key: str, secret_key: str, *, private=False):
         self.name = name
+        self.cache_control = "private, no-store" if private else MEDIA_CACHE
         self.base_url = f"{endpoint}/{name}"
         self.client = boto3.client(
             "s3",
@@ -128,9 +131,10 @@ class S3Bucket:
         with closing(self.read_object(key)) as body:
             return Library.model_validate_json(body.read())
 
-    def upload_bytes(self, key: str, data: bytes, content_type: str, *, cache_control: str = MEDIA_CACHE):
+    def upload_bytes(self, key: str, data: bytes, content_type: str, *, cache_control: str | None = None):
         return self.client.put_object(
-            Bucket=self.name, Key=key, Body=data, ContentType=content_type, CacheControl=cache_control,
+            Bucket=self.name, Key=key, Body=data, ContentType=content_type,
+            CacheControl=cache_control or self.cache_control,
         )
 
     def upload_file(self, key: str, path: Path, content_type: str, filename: str) -> None:
@@ -140,7 +144,7 @@ class S3Bucket:
             ExtraArgs={
                 "ContentType": content_type,
                 "ContentDisposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}",
-                "CacheControl": MEDIA_CACHE,
+                "CacheControl": self.cache_control,
             },
             Config=self.transfer,
         )
@@ -166,6 +170,19 @@ class S3Bucket:
         finally:
             if probe:
                 self.client.delete_object(Bucket=self.name, **probe)
+
+    def check_private(self, prefix: str) -> None:
+        key = f"{prefix}/.check-{uuid4().hex}"
+        result = self.upload_bytes(key, b"ttv-music", "text/plain")
+        version = {"VersionId": result["VersionId"]} if "VersionId" in result else {}
+        try:
+            with urlopen(self.url(key), timeout=10):
+                raise RuntimeError("Managed channels require a private S3 bucket")
+        except HTTPError as error:
+            if error.code not in (401, 403, 404):
+                raise
+        finally:
+            self.client.delete_object(Bucket=self.name, Key=key, **version)
 
     def delete_objects(self, keys: list[str]) -> None:
         for offset in range(0, len(keys), 100):
@@ -407,7 +424,7 @@ def publish_archive(
 
 
 def media_keys(storage: S3Bucket, library: Library) -> set[str]:
-    urls = [library.archive_url]
+    urls = [library.archive_url] if library.archive_url else []
     for track in library.tracks.values():
         urls.append(track.audio_url)
         if track.cover_url is not None:
@@ -415,17 +432,19 @@ def media_keys(storage: S3Bucket, library: Library) -> set[str]:
     return {storage.key(url) for url in urls}
 
 
-async def sync_library(tg: TelegramClient, storage: S3Bucket, channel: str, workspace: Path):
+async def sync_library(tg: TelegramClient, storage: S3Bucket, channel: str, workspace: Path, *,
+                       featured: bool, generation=None):
     entity = await tg.get_entity(channel)
     if not isinstance(entity, Channel):
         raise TypeError("CHANNELS must contain public Telegram channel usernames")
 
-    prefix = f"ttv-music/{channel}"
+    prefix = channel_prefix(channel, generation) if generation else f"ttv-music/{channel}"
     index_key = f"{prefix}/index.json"
     print(f"Listing stored objects for @{channel}", flush=True)
     existing = await asyncio.to_thread(storage.list_objects, f"{prefix}/")
     index = existing.get(index_key)
-    await asyncio.to_thread(storage.check_public, index_key, index is not None)
+    if not generation:
+        await asyncio.to_thread(storage.check_public, index_key, index is not None)
     previous = await asyncio.to_thread(storage.read_index, index_key) if index is not None else None
 
     print(f"Checking Telegram channel @{channel} for music ({len(existing)} objects already in S3)", flush=True)
@@ -436,9 +455,25 @@ async def sync_library(tg: TelegramClient, storage: S3Bucket, channel: str, work
                 tg, message, storage, existing, prefix, workspace,
                 previous.tracks.get(message.id) if previous else None,
             )
-    archive_url = await asyncio.to_thread(publish_archive, storage, tracks, existing, prefix, channel, workspace)
+    photo_url = previous.photo_url if previous else None
+    try:
+        photo = await tg.download_profile_photo(entity, file=bytes)
+        if photo:
+            digest = hashlib.sha256(photo).hexdigest()[:16]
+            photo_key = f"{prefix}/avatar/{digest}.jpg"
+            if photo_key not in existing:
+                await asyncio.to_thread(storage.upload_bytes, photo_key, photo, "image/jpeg")
+            photo_url = storage.url(photo_key)
+            stale = [key for key in existing if key.startswith(f"{prefix}/avatar/") and key != photo_key]
+            if stale:
+                await asyncio.to_thread(storage.delete_objects, stale)
+    except Exception as error:
+        print(f"Could not update the channel photo: {type(error).__name__}", flush=True)
+    archive_url = None
+    if featured:
+        archive_url = await asyncio.to_thread(publish_archive, storage, tracks, existing, prefix, channel, workspace)
     library = Library(
-        channel=channel, channel_title=entity.title, tracks=tracks, archive_url=archive_url,
+        channel=channel, channel_title=entity.title, tracks=tracks, archive_url=archive_url, photo_url=photo_url,
     )
     if library == previous:
         print(f"Library unchanged ({len(tracks)} tracks)")
@@ -446,19 +481,85 @@ async def sync_library(tg: TelegramClient, storage: S3Bucket, channel: str, work
         # Publish the index last so a failed sync leaves the working library available.
         await asyncio.to_thread(
             storage.upload_bytes,
-            index_key, library.model_dump_json().encode(), "application/json", cache_control="public, max-age=60",
+            index_key, library.model_dump_json().encode(), "application/json",
+            cache_control="private, no-store" if generation else "public, max-age=60",
         )
         print(f"Published {len(tracks)} tracks")
     print(f"LIBRARY_URL={storage.url(index_key)}", flush=True)
+
+    if not featured:
+        await asyncio.to_thread(storage.delete_objects, [key for key in existing if key.startswith(f"{prefix}/archives/")])
 
     # Keep the previous snapshot readable while CDN and function caches refresh.
     if index is not None and previous is not None and datetime.now(UTC) - index.last_modified >= timedelta(minutes=20):
         keep = media_keys(storage, library) | media_keys(storage, previous)
         obsolete = [
             key for key in existing
-            if key.startswith((f"{prefix}/tracks/", f"{prefix}/archives/")) and key not in keep
+            if (key.startswith(f"{prefix}/tracks/") or (featured and key.startswith(f"{prefix}/archives/")))
+            and key not in keep
         ]
         await asyncio.to_thread(storage.delete_objects, obsolete)
+
+
+async def sync_channels(tg, storage, channels, *, managed=False):
+    if not channels:
+        return []
+    print("Connecting to Telegram", flush=True)
+    await tg.connect()
+    if not await tg.is_user_authorized():
+        raise SystemExit("TG_SESSION is invalid or expired; run login.py to create a new one")
+    failed = []
+    # Managed channels may be private even though the Action logs are public.
+    with open(os.devnull, "w") if managed else nullcontext() as quiet:
+        for index, (channel, featured, generation) in enumerate(channels, 1):
+            label = f"channel {index} of {len(channels)}" if managed else f"@{channel}"
+            if managed:
+                print(f"Syncing {label}", flush=True)
+            try:
+                output = redirect_stdout(quiet) if managed else nullcontext()
+                with TemporaryDirectory(prefix="ttv-music-") as workspace, output:
+                    await sync_library(tg, storage, channel, Path(workspace), featured=featured, generation=generation)
+            except Exception as error:
+                failed.append(channel)
+                print(f"Sync failed for {label}: {type(error).__name__ if managed else str(error)}", flush=True)
+    return failed
+
+
+async def purge_deleted_media(db, storage):
+    failed = []
+    deleted = await (await db.execute("select channel_id, generation from music.media_deletions")).fetchall()
+    for channel, generation in deleted:
+        try:
+            objects = await asyncio.to_thread(storage.list_objects, channel_prefix(channel, generation) + "/")
+            await asyncio.to_thread(storage.delete_objects, list(objects))
+            await db.execute("delete from music.media_deletions where generation = %s", (generation,))
+        except Exception as error:
+            failed.append(channel)
+            print(f"Storage cleanup failed: {type(error).__name__}", flush=True)
+    return failed
+
+
+async def sync_managed(tg, storage, dsn):
+    async with await psycopg.AsyncConnection.connect(dsn, autocommit=True, prepare_threshold=None) as db:
+        locked = await (await db.execute("select pg_try_advisory_lock(672934609)")).fetchone()
+        if not locked[0]:
+            raise SystemExit("Another managed sync is running.")
+        try:
+            await asyncio.to_thread(storage.check_private, "ttv-music")
+            await purge_deleted_media(db, storage)
+            await db.execute("delete from music.auth_limits where expires_at <= now()")
+            await db.execute("delete from music.sessions where expires_at <= now()")
+            await db.execute("delete from music.email_links where expires_at <= now()")
+            channels = await (await db.execute("""
+                select id, tier = 'featured', generation from music.channels where status = 'approved' order by id
+                """)).fetchall()
+            try:
+                failed = await sync_channels(tg, storage, channels, managed=True)
+            finally:
+                cleanup_failed = await purge_deleted_media(db, storage)
+            return sorted(set(failed + cleanup_failed))
+        finally:
+            await db.execute("select pg_advisory_unlock(672934609)")
 
 
 async def main():
@@ -470,12 +571,14 @@ async def main():
     missing = [key for key, value in env.items() if not value]
     if missing:
         raise SystemExit(f"Missing sync configuration: {', '.join(missing)}")
+    managed = os.getenv("SUPABASE_SYNC_DB_URL", "").strip()
     channels = tuple(dict.fromkeys(
         part.strip().lstrip("@").lower()
         for part in (os.getenv("CHANNELS") or os.getenv("CHANNEL", "")).split(",") if part.strip()
     ))
-    if not channels or any(not re.fullmatch(r"[a-z0-9_]+", channel) for channel in channels):
+    if not managed and (not channels or any(not re.fullmatch(r"[a-z0-9_]+", channel) for channel in channels)):
         raise SystemExit("CHANNELS must contain public Telegram channel usernames")
+    featured = {part.strip().lstrip("@").lower() for part in os.getenv("FEATURED_CHANNELS", "").split(",")}
     try:
         api_id = int(env["API_ID"])
     except ValueError:
@@ -497,23 +600,13 @@ async def main():
     )
     storage = S3Bucket(
         endpoint, env["S3_BUCKET"], os.getenv("S3_REGION", "").strip() or "ir",
-        env["S3_ACCESS_KEY_ID"], env["S3_SECRET_ACCESS_KEY"],
+        env["S3_ACCESS_KEY_ID"], env["S3_SECRET_ACCESS_KEY"], private=bool(managed),
     )
     try:
-        print(f"Connecting to Telegram for {len(channels)} channel(s)", flush=True)
-        await tg.connect()
-        if not await tg.is_user_authorized():
-            raise SystemExit("TG_SESSION is invalid or expired; run login.py to create a new one")
-        failed = []
-        for channel in channels:
-            try:
-                with TemporaryDirectory(prefix="ttv-music-") as workspace:
-                    await sync_library(tg, storage, channel, Path(workspace))
-            except Exception as error:
-                failed.append(channel)
-                print(f"Sync failed for @{channel}: {error}", flush=True)
+        failed = (await sync_managed(tg, storage, managed) if managed else
+                  await sync_channels(tg, storage, [(channel, channel in featured, None) for channel in channels]))
         if failed:
-            raise SystemExit(f"Could not sync: {', '.join(failed)}")
+            raise SystemExit(f"Could not sync or remove {len(failed)} channel(s)." if managed else f"Could not sync: {', '.join(failed)}")
     finally:
         storage.client.close()
         await tg.disconnect()

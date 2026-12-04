@@ -16,7 +16,7 @@ jobs:
   sync:
     if: >-
       github.ref_name == github.event.repository.default_branch &&
-      (github.event_name == 'workflow_dispatch' || ((vars.CHANNELS != '' || vars.CHANNEL != '') && vars.S3_ENDPOINT_URL != '' && vars.S3_BUCKET != ''))
+      (github.event_name == 'workflow_dispatch' || (vars.S3_ENDPOINT_URL != '' && vars.S3_BUCKET != ''))
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -34,6 +34,8 @@ jobs:
         env:
           CHANNEL: ${{ vars.CHANNEL }}
           CHANNELS: ${{ vars.CHANNELS }}
+          FEATURED_CHANNELS: ${{ vars.FEATURED_CHANNELS }}
+          SUPABASE_SYNC_DB_URL: ${{ secrets.SUPABASE_SYNC_DB_URL }}
           API_ID: ${{ secrets.API_ID }}
           API_HASH: ${{ secrets.API_HASH }}
           TG_SESSION: ${{ secrets.TG_SESSION }}

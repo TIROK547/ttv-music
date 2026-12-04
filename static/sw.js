@@ -1,7 +1,9 @@
 const VERSION = new URL(self.location.href).searchParams.get("v");
 const SHELL_PREFIX = "tw-shell-";
 const SHELL = SHELL_PREFIX + VERSION;
+const COVERS = "tw-covers";
 const LYRICS = "tw-lyrics";
+const MAX_COVERS = 512;
 const DEFAULT_AUDIO_LIMIT = 1_000_000_000;
 
 self.addEventListener("install", (event) => {
@@ -9,7 +11,7 @@ self.addEventListener("install", (event) => {
     const cache = await caches.open(SHELL);
     await cache.addAll([
       "/", "/manifest.webmanifest",
-      "/static/app.js?v=" + VERSION, "/static/style.css?v=" + VERSION,
+      "/static/app.js?v=" + VERSION, "/static/community.js?v=" + VERSION, "/static/style.css?v=" + VERSION,
       "/static/icon.png", "/static/icon.svg", "/static/minecraft-cover.svg",
       "/static/vice-city.webp", "/static/fonts/vazirmatn-33.003.woff2",
     ].map((url) => new Request(url, { cache: "reload" })));
@@ -31,8 +33,8 @@ self.addEventListener("fetch", (event) => {
   const request = event.request;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  if (/^\/api\/stream\/\d+$/.test(url.pathname) && ["GET", "HEAD"].includes(request.method)) {
-    event.respondWith(serveAudio(request));
+  if (/^\/api\/(media\/)?stream\/\d+$/.test(url.pathname) && ["GET", "HEAD"].includes(request.method)) {
+    event.respondWith(serveAudio(request, url.pathname.startsWith("/api/media/")));
   } else if (request.method === "GET") {
     if (request.mode === "navigate" && url.pathname === "/") {
       event.respondWith(navigate(request));
@@ -40,6 +42,8 @@ self.addEventListener("fetch", (event) => {
       event.respondWith(caches.match(request, { cacheName: SHELL })
         .catch(() => undefined)
         .then((cached) => cached || fetch(request)));
+    } else if (/^\/api\/(media\/)?cover\/\d+$/.test(url.pathname) && url.searchParams.has("channel")) {
+      event.respondWith(serveCover(event, url.pathname.startsWith("/api/media/")));
     } else if (/^\/api\/lyrics\/\d+$/.test(url.pathname)) {
       event.respondWith(loadLyrics(url).then((response) => response.clone()));
     }
@@ -58,11 +62,53 @@ async function navigate(request) {
 }
 
 const pendingLyrics = new Map();
+let cacheEpoch = 0;
+
+async function canUseSavedMedia(url) {
+  // A redirect confirms access. If the server can't be reached, use the offline copy.
+  try {
+    const check = await fetch(url, {
+      method: "HEAD", redirect: "manual", cache: "no-store", signal: AbortSignal.timeout?.(4000),
+    });
+    return check.type === "opaqueredirect" || check.ok;
+  } catch {
+    return true;
+  }
+}
+
+async function saveCover(cache, request, response) {
+  await cache.put(request, response);
+  const keys = await cache.keys();
+  await Promise.all(keys.slice(0, -MAX_COVERS).map((key) => cache.delete(key)));
+}
+
+async function serveCover(event, managed) {
+  const { request } = event;
+  const epoch = cacheEpoch;
+  const cache = await caches.open(COVERS).catch(() => null);
+  if (!cache) return fetch(request);
+  const saved = await cache.match(request).catch(() => undefined);
+  if (saved) {
+    const allowed = !managed || await canUseSavedMedia(request.url);
+    if (epoch !== cacheEpoch) return fetch(request);
+    if (allowed) return saved;
+    await cache.delete(request).catch(() => {});
+  }
+
+  // Inspect the image response before saving; older buckets may only allow ordinary image loads.
+  const response = await fetch(request, { mode: "cors", credentials: "same-origin" })
+    .catch(() => fetch(request));
+  if (epoch === cacheEpoch && response.status === 200 && /^image\//i.test(response.headers.get("Content-Type"))) {
+    event.waitUntil(saveCover(cache, request, response.clone()).catch(() => {}));
+  }
+  return response;
+}
 
 function loadLyrics(url) {
   const key = new URL(url);
   key.searchParams.delete("duration");
   if (!pendingLyrics.has(key.href)) {
+    const epoch = cacheEpoch;
     const job = (async () => {
       const cache = await caches.open(LYRICS).catch(() => null);
       const cached = await cache?.match(key).catch(() => undefined);
@@ -70,7 +116,7 @@ function loadLyrics(url) {
       const response = await fetch(url);
       if (cache && response.ok) {
         const result = await response.clone().json().catch(() => null);
-        if (["synced", "plain", "instrumental"].includes(result?.status)) {
+        if (epoch === cacheEpoch && ["synced", "plain", "instrumental"].includes(result?.status)) {
           await cache.put(key, response.clone()).catch(() => {});
         }
       }
@@ -108,13 +154,20 @@ function openAudioDB() {
   return database;
 }
 
-async function serveAudio(request) {
-  let audio;
+async function serveAudio(request, managed) {
+  let audio, db;
   try {
-    const db = await openAudioDB();
+    db = await openAudioDB();
     audio = await readEntry(db, "audio", request.url);
   } catch {}
   if (!audio) return fetch(request);
+  if (managed && !(await canUseSavedMedia(request.url))) {
+    await trackWrite(db, ["audio", "tracks"], (tx) => {
+      tx.objectStore("audio").delete(request.url);
+      tx.objectStore("tracks").delete(request.url);
+    }).catch(() => {});
+    return fetch(request);
+  }
   return audioResponse(audio, request);
 }
 
@@ -159,7 +212,9 @@ const pendingAudio = new Map();
 let downloads = Promise.resolve();
 
 async function recordPlay(url) {
+  const epoch = cacheEpoch;
   const db = await openAudioDB();
+  if (epoch !== cacheEpoch) return;
   let track;
   await trackWrite(db, "tracks", (tx) => {
     const tracks = tx.objectStore("tracks");
@@ -173,7 +228,7 @@ async function recordPlay(url) {
   });
   if (track.size) return;
   if (!pendingAudio.has(url)) {
-    const job = downloads.then(() => downloadAudio(db, url)).finally(() => pendingAudio.delete(url));
+    const job = downloads.then(() => downloadAudio(db, url, epoch)).finally(() => pendingAudio.delete(url));
     pendingAudio.set(url, job);
     downloads = job.catch(() => {});
   }
@@ -200,7 +255,8 @@ function removeAudio(tx, evicted) {
   }
 }
 
-async function downloadAudio(db, url) {
+async function downloadAudio(db, url, epoch) {
+  if (epoch !== cacheEpoch) return;
   const limit = await readEntry(db, "settings", "limit") ?? DEFAULT_AUDIO_LIMIT;
   // Bypass cached partial responses so offline seeking has the whole file.
   const response = await fetch(url, {
@@ -214,7 +270,7 @@ async function downloadAudio(db, url) {
     return;
   }
   const blob = await response.blob();
-  if (!blob.size) return;
+  if (!blob.size || epoch !== cacheEpoch) return;
 
   await trackWrite(db, ["tracks", "audio", "settings"], (tx) => {
     const tracks = tx.objectStore("tracks");
@@ -223,7 +279,7 @@ async function downloadAudio(db, url) {
     lookup.onsuccess = () => {
       const currentLimit = limitLookup.result ?? DEFAULT_AUDIO_LIMIT;
       const track = lookup.result.find((entry) => entry.url === url);
-      if (track.size || blob.size > currentLimit) return;
+      if (!track || track.size || blob.size > currentLimit) return;
       const candidate = { ...track, size: blob.size };
       const saved = lookup.result.filter((entry) => entry.size > 0);
       const evicted = audioToEvict([...saved, candidate], currentLimit);
@@ -268,15 +324,29 @@ async function cacheLimitMessage(event) {
 }
 
 self.addEventListener("message", (event) => {
+  if (event.data?.type === "clear-cache") {
+    cacheEpoch++;
+    event.waitUntil(Promise.all([
+      caches.delete(COVERS),
+      caches.delete(LYRICS),
+      openAudioDB().then((db) => trackWrite(db, ["tracks", "audio"], (tx) => {
+        tx.objectStore("tracks").clear();
+        tx.objectStore("audio").clear();
+      })),
+    ]).then(() => event.ports[0]?.postMessage({ ok: true }),
+      () => event.ports[0]?.postMessage({ ok: false })));
+    return;
+  }
   if (event.data?.type === "cache-limit") {
     event.waitUntil(cacheLimitMessage(event));
     return;
   }
   if (event.data?.type !== "track-played") return;
-  const { id, channel, duration } = event.data;
+  const { id, channel, duration, managed } = event.data;
   if (!/^\d+$/.test(id) || !/^[a-z0-9_]+$/i.test(channel)) return;
   const params = new URLSearchParams({ channel });
-  const audio = new URL(`/api/stream/${id}?${params}`, self.location.origin);
+  const audio = new URL(`/api/${managed ? "media/" : ""}stream/${id}?${params}`, self.location.origin);
+  if (managed) return event.waitUntil(recordPlay(audio.href).catch(() => {}));
   if (duration > 0 && duration <= 86400) params.set("duration", duration);
   const lyrics = new URL(`/api/lyrics/${id}?${params}`, self.location.origin);
   event.waitUntil(Promise.allSettled([recordPlay(audio.href), loadLyrics(lyrics)]));

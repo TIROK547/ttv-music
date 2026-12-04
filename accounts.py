@@ -1,0 +1,593 @@
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+import os
+import secrets
+from typing import Annotated, Literal
+from uuid import UUID
+
+import httpx
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
+from psycopg import AsyncConnection, OperationalError
+from psycopg.types.json import Jsonb
+from psycopg_pool import PoolTimeout
+from pydantic import BaseModel, EmailStr, Field, StringConstraints
+
+COOKIE = "ttv_session"
+SESSION_SECONDS = 30 * 86400
+SITE_URL = os.getenv("SITE_URL", "").rstrip("/")
+MAIL_KEY = os.getenv("RESEND_API_KEY", "")
+MAIL_FROM = os.getenv("RECOVERY_FROM", "")
+RECOVERY = bool(SITE_URL and MAIL_KEY and MAIL_FROM)
+logger = logging.getLogger(__name__)
+
+Username = Annotated[str, StringConstraints(strip_whitespace=True, to_lower=True, pattern=r"^[a-zA-Z0-9_]{3,32}$")]
+Password = Annotated[str, StringConstraints(min_length=8, max_length=128)]
+ChannelId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_]{1,64}$")]
+Visibility = Literal["public", "private"]
+DisplayName = Annotated[str, StringConstraints(strip_whitespace=True, max_length=60)]
+Token = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_-]{43}$")]
+
+
+class UsernameInput(BaseModel):
+    username: Username
+
+
+class PasswordInput(BaseModel):
+    password: Password
+
+
+class Credentials(UsernameInput, PasswordInput):
+    pass
+
+
+class NewPassword(PasswordInput):
+    new_password: Password
+
+
+class TokenInput(BaseModel):
+    token: Token
+
+
+class ResetPassword(TokenInput, PasswordInput):
+    pass
+
+
+class RecoveryEmail(PasswordInput):
+    email: EmailStr | None
+
+
+class ProfileInput(BaseModel):
+    display_name: DisplayName
+
+
+class ChannelRequest(BaseModel):
+    id: ChannelId
+
+
+class ChannelVisibility(BaseModel):
+    visibility: Visibility
+
+
+class ChannelEdit(ChannelVisibility):
+    owner_id: UUID | None = None
+    title: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] = ""
+    status: Literal["pending", "approved", "rejected"]
+    tier: Literal["normal", "featured"]
+
+
+class Selection(BaseModel):
+    selected: bool
+
+
+class Listening(BaseModel):
+    started: Annotated[int, Field(ge=0, le=4_102_444_800_000)]
+    seconds: Annotated[float, Field(gt=0, le=31_536_000)]
+    days: dict[Annotated[str, StringConstraints(pattern=r"^\d{4}-\d{1,2}-\d{1,2}$")],
+               Annotated[float, Field(ge=0, le=31_536_000)]] = Field(max_length=366)
+    tracks: dict[Annotated[str, StringConstraints(pattern=r"^[a-z0-9_]{1,64}:[0-9]{1,19}$")],
+                 "ListenedTrack"] = Field(max_length=1000)
+
+
+class ListenedTrack(BaseModel):
+    title: Annotated[str, StringConstraints(max_length=300)]
+    artist: Annotated[str, StringConstraints(max_length=300)]
+    seconds: Annotated[float, Field(ge=0, le=31_536_000)]
+    plays: Annotated[int, Field(ge=0, le=10_000_000)]
+    last_played: Annotated[int, Field(ge=0, le=4_102_444_800_000)] = 0
+
+
+async def database(request: Request):
+    pool = request.app.state.db
+    if pool is None:
+        raise HTTPException(503, "Accounts are not configured.")
+    try:
+        async with pool.connection() as db:
+            yield db
+    except (OperationalError, PoolTimeout) as error:
+        raise HTTPException(503, "The account database is unavailable. Try again later.") from error
+
+
+DB = Annotated[AsyncConnection, Depends(database, scope="function")]
+
+
+async def one(db, query, params=()):
+    return await (await db.execute(query, params)).fetchone()
+
+
+async def rows(db, query, params=()):
+    return await (await db.execute(query, params)).fetchall()
+
+
+def digest(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+async def optional_user(request, db):
+    token = request.cookies.get(COOKIE, "")
+    if not token or len(token) != 43:
+        return None
+    return await one(db, """
+        select u.* from music.users u join music.sessions s on s.user_id = u.id
+        where s.token_hash = %s and s.expires_at > now()
+        """, (digest(token),))
+
+
+async def require_user(request: Request, db: DB):
+    user = await optional_user(request, db)
+    if not user:
+        raise HTTPException(401, "Sign in to continue.")
+    listener = request.headers.get("x-ttv-listener")
+    if listener and listener != str(user["id"]):
+        raise HTTPException(409, "The signed-in listener changed. Reload and try again.")
+    return user
+
+
+User = Annotated[dict, Depends(require_user, scope="function")]
+
+
+def require_admin(user: User):
+    if not user["is_admin"]:
+        raise HTTPException(403, "Administrator access is required.")
+    return user
+
+
+Admin = Annotated[dict, Depends(require_admin, scope="function")]
+
+
+def same_origin(request: Request):
+    if request.method in {"GET", "HEAD"}:
+        return
+    origin = request.headers.get("origin")
+    if (request.headers.get("x-ttv-request") != "1"
+            or request.headers.get("sec-fetch-site") not in {None, "same-origin"}
+            or (origin and origin != (SITE_URL or str(request.base_url).rstrip("/")))):
+        raise HTTPException(403, "This action must come from the music site.")
+
+
+api = APIRouter(prefix="/api", dependencies=[Depends(same_origin)])
+
+
+def scrypt(password, salt):
+    return hashlib.scrypt(password.encode(), salt=salt, n=2**16, r=8, p=2, maxmem=96 * 1024**2).hex()
+
+
+password_slots = asyncio.Semaphore(2)
+
+
+async def password_hash(password, salt=None):
+    if salt is None:
+        salt = secrets.token_hex(16)
+    async with password_slots:
+        hashed = await asyncio.to_thread(scrypt, password, bytes.fromhex(salt))
+    return salt + ":" + hashed
+
+
+async def valid_password(password, user):
+    expected = user["password_hash"] if user else "0" * 32 + ":" + "0" * 128
+    return hmac.compare_digest(await password_hash(password, expected.split(":")[0]), expected)
+
+
+async def limit(request, db, action, maximum, subject=None):
+    peer = request.client.host if request.client else "unknown"
+    if os.getenv("VERCEL") == "1":
+        peer = request.headers.get("x-vercel-forwarded-for", peer).split(",")[0].strip()
+    keys = [(f"{action}:ip:{digest(peer)}", maximum)]
+    if subject:
+        keys.append((f"{action}:user:{digest(str(subject))}", max(3, maximum // 2)))
+    for key, cap in keys:
+        result = await one(db, """
+            insert into music.auth_limits as l (key, attempts, expires_at)
+            values (%s, 1, now() + interval '15 minutes')
+            on conflict (key) do update set attempts = case when l.expires_at <= now() then 1
+                else least(l.attempts + 1, %s) end,
+                expires_at = case when l.expires_at <= now() then excluded.expires_at else l.expires_at end
+            returning attempts
+            """, (key, cap + 1))
+        if result["attempts"] > cap:
+            raise HTTPException(429, "Too many attempts. Try again in 15 minutes.")
+
+
+def profile(user):
+    return {key: user[key] for key in ("id", "username", "display_name", "email", "is_admin", "created_at")}
+
+
+async def follow_state(db, user_id):
+    return await rows(db, "select channel_id, selected from music.follows where user_id = %s order by channel_id", (user_id,))
+
+
+async def new_session(db, request, response, user_id, expected_hash):
+    token = secrets.token_urlsafe(32)
+    issued = await one(db, """
+        insert into music.sessions (token_hash, user_id, expires_at)
+        select %s, id, now() + %s * interval '1 second' from music.users
+        where id = %s and password_hash = %s for share returning user_id
+        """, (digest(token), SESSION_SECONDS, user_id, expected_hash))
+    if not issued:
+        raise HTTPException(401, "Sign in with your current password.")
+    response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, httponly=True, samesite="lax",
+                        secure=request.url.scheme == "https" or SITE_URL.startswith("https://") or os.getenv("VERCEL") == "1")
+
+
+@api.post("/account/signup", status_code=201)
+async def signup(body: Credentials, request: Request, response: Response, db: DB):
+    await limit(request, db, "signup", 10)
+    hashed = await password_hash(body.password)
+    async with db.transaction():
+        user = await one(db, """
+            insert into music.users (username, password_hash) values (%s, %s)
+            on conflict (username) do nothing returning *
+            """, (body.username, hashed))
+        if not user:
+            raise HTTPException(409, "That username is already taken.")
+        await new_session(db, request, response, user["id"], hashed)
+    return profile(user)
+
+
+@api.post("/account/login")
+async def login(body: Credentials, request: Request, response: Response, db: DB):
+    await limit(request, db, "login", 20, body.username)
+    user = await one(db, "select * from music.users where username = %s", (body.username,))
+    if not await valid_password(body.password, user):
+        raise HTTPException(401, "The username or password is incorrect.")
+    await new_session(db, request, response, user["id"], user["password_hash"])
+    return profile(user)
+
+
+@api.post("/account/logout")
+async def logout(request: Request, response: Response, db: DB):
+    user = await optional_user(request, db)
+    if user and request.headers.get("x-ttv-listener") not in (None, str(user["id"])):
+        raise HTTPException(409, "The signed-in listener changed. Reload and try again.")
+    await db.execute("delete from music.sessions where token_hash = %s", (digest(request.cookies.get(COOKIE, "")),))
+    response.delete_cookie(COOKIE, httponly=True, samesite="lax")
+    return {"ok": True}
+
+
+@api.get("/account")
+async def account(request: Request, db: DB):
+    user = await optional_user(request, db)
+    if not user:
+        return {"user": None}
+    user_id = user["id"]
+    return {
+        "user": profile(user),
+        "follows": await follow_state(db, user_id),
+        "favorites": [r["key"] for r in await rows(db, """
+            select channel_id || ':' || track_id as key from music.favorites where user_id = %s
+            """, (user_id,))],
+        "channels": await rows(db, """
+            select id, title, status, visibility, tier from music.channels where owner_id = %s order by id
+            """, (user_id,)),
+    }
+
+
+@api.patch("/account/profile")
+async def edit_profile(body: ProfileInput, user: User, db: DB):
+    await db.execute("update music.users set display_name = %s where id = %s", (body.display_name, user["id"]))
+    return {"ok": True}
+
+
+async def check_password(request, db, user, password):
+    await limit(request, db, "settings", 30, user["id"])
+    if not await valid_password(password, user):
+        raise HTTPException(401, "The current password is incorrect.")
+
+
+async def revoke_credentials(db, user_id):
+    await db.execute("delete from music.sessions where user_id = %s", (user_id,))
+    await db.execute("delete from music.email_links where user_id = %s", (user_id,))
+
+
+@api.put("/account/password")
+async def change_password(body: NewPassword, request: Request, response: Response, user: User, db: DB):
+    await check_password(request, db, user, body.password)
+    hashed = await password_hash(body.new_password)
+    async with db.transaction():
+        updated = await one(db, """
+            update music.users set password_hash = %s where id = %s and password_hash = %s returning id
+            """, (hashed, user["id"], user["password_hash"]))
+        if not updated:
+            raise HTTPException(401, "Sign in with your current password.")
+        await revoke_credentials(db, user["id"])
+        await new_session(db, request, response, user["id"], hashed)
+    return {"ok": True}
+
+
+@api.delete("/account")
+async def delete_account(body: PasswordInput, request: Request, response: Response, user: User, db: DB):
+    await check_password(request, db, user, body.password)
+    deleted = await one(db, "delete from music.users where id = %s and password_hash = %s returning id",
+                        (user["id"], user["password_hash"]))
+    if not deleted:
+        raise HTTPException(401, "Sign in with your current password.")
+    response.delete_cookie(COOKIE, httponly=True, samesite="lax")
+    return {"ok": True}
+
+
+async def create_email_link(db, user, email, purpose):
+    token = secrets.token_urlsafe(32)
+    async with db.transaction():
+        current = await one(db, "select * from music.users where id = %s and password_hash = %s for update",
+                            (user["id"], user["password_hash"]))
+        if not current or (purpose == "reset" and current["email"] != email):
+            return None
+        await db.execute("""
+            insert into music.email_links (token_hash, user_id, purpose, email, expires_at)
+            values (%s, %s, %s, %s, now() + interval '30 minutes')
+            on conflict (user_id, purpose) do update set token_hash = excluded.token_hash,
+                email = excluded.email, expires_at = excluded.expires_at
+            """, (digest(token), user["id"], purpose, email))
+    return token
+
+
+async def deliver_email(client, email, purpose, token):
+    label = "Verify your recovery email" if purpose == "verify" else "Reset your password"
+    try:
+        response = await client.post("https://api.resend.com/emails", headers={
+            "Authorization": f"Bearer {MAIL_KEY}",
+        }, json={
+            "from": MAIL_FROM, "to": [email], "subject": f"{label} · TTV Music",
+            "text": f"{label}: {SITE_URL}/#account?{purpose}={token}\n\nThis link expires in 30 minutes.",
+        })
+        response.raise_for_status()
+    except httpx.HTTPError as error:
+        logger.warning("Recovery delivery failed: %s", type(error).__name__)
+        if purpose == "verify":
+            raise HTTPException(503, "Could not send the email. Try again later.") from error
+
+
+@api.put("/account/email")
+async def recovery_email(body: RecoveryEmail, request: Request, user: User, db: DB):
+    await check_password(request, db, user, body.password)
+    if body.email is not None:
+        if not RECOVERY:
+            raise HTTPException(503, "Email recovery is not configured.")
+        await limit(request, db, "email", 8, user["id"])
+        token = await create_email_link(db, user, body.email, "verify")
+        if not token:
+            raise HTTPException(401, "Sign in with your current password.")
+        await deliver_email(request.app.state.http, body.email, "verify", token)
+    else:
+        async with db.transaction():
+            updated = await one(db, """
+                update music.users set email = null where id = %s and password_hash = %s returning id
+                """, (user["id"], user["password_hash"]))
+            if not updated:
+                raise HTTPException(401, "Sign in with your current password.")
+            await db.execute("delete from music.email_links where user_id = %s", (user["id"],))
+    return {"ok": True}
+
+
+@api.post("/account/forgot")
+async def forgot(body: UsernameInput, request: Request, background: BackgroundTasks, db: DB):
+    if not RECOVERY:
+        raise HTTPException(503, "Email recovery is not configured.")
+    await limit(request, db, "forgot", 8, body.username)
+    user = await one(db, "select * from music.users where username = %s", (body.username,))
+    if user and user["email"]:
+        token = await create_email_link(db, user, user["email"], "reset")
+        if token:
+            background.add_task(deliver_email, request.app.state.http, user["email"], "reset", token)
+    return {"ok": True}
+
+
+async def use_link(db, token, purpose):
+    token_hash = digest(token)
+    query = """select * from music.email_links where token_hash = %s and purpose = %s and expires_at > now()"""
+    link = await one(db, query, (token_hash, purpose))
+    if link:
+        await one(db, "select id from music.users where id = %s for update", (link["user_id"],))
+        link = await one(db, query, (token_hash, purpose))
+    if not link:
+        raise HTTPException(400, "This link has expired or already been used.")
+    return link
+
+
+@api.post("/account/verify")
+async def verify(body: TokenInput, db: DB):
+    async with db.transaction():
+        link = await use_link(db, body.token, "verify")
+        await db.execute("update music.users set email = %s where id = %s", (link["email"], link["user_id"]))
+        await db.execute("delete from music.email_links where user_id = %s", (link["user_id"],))
+    return {"ok": True}
+
+
+@api.post("/account/reset")
+async def reset(body: ResetPassword, request: Request, db: DB):
+    await limit(request, db, "reset", 15)
+    async with db.transaction():
+        link = await use_link(db, body.token, "reset")
+        hashed = await password_hash(body.password)
+        await db.execute("update music.users set password_hash = %s where id = %s", (hashed, link["user_id"]))
+        await revoke_credentials(db, link["user_id"])
+    return {"ok": True}
+
+
+@api.post("/channels", status_code=201)
+async def request_channel(body: ChannelRequest, user: User, db: DB):
+    # A finished request can be removed by its owner before requesting again.
+    added = await one(db, """
+        insert into music.channels (id, owner_id) values (%s, %s)
+        on conflict (id) do nothing returning id
+        """, (body.id, user["id"]))
+    if not added:
+        raise HTTPException(409, "This channel is already on the site or has been requested.")
+    return added
+
+
+@api.patch("/channels/{channel}")
+async def set_visibility(channel: ChannelId, body: ChannelVisibility, user: User, db: DB):
+    updated = await one(db, """
+        update music.channels set visibility = %s where id = %s and owner_id = %s and status = 'approved'
+        returning id
+        """, (body.visibility, channel, user["id"]))
+    if not updated:
+        raise HTTPException(404, "Approved channel not found.")
+    return updated
+
+
+@api.delete("/channels/{channel}")
+async def delete_channel(channel: ChannelId, user: User, db: DB):
+    await db.execute("delete from music.channels where id = %s and owner_id = %s", (channel, user["id"]))
+    return {"ok": True}
+
+
+async def lock_visible_channel(db, user_id, channel):
+    if not await one(db, """
+        select id from music.channels where id = %s and status = 'approved'
+        and (visibility = 'public' or owner_id = %s) for share
+        """, (channel, user_id)):
+        raise HTTPException(404, "Channel not found.")
+
+
+@api.put("/follows/{channel}")
+async def follow(channel: ChannelId, user: User, db: DB):
+    async with db.transaction():
+        await lock_visible_channel(db, user["id"], channel)
+        await db.execute("insert into music.follows (user_id, channel_id) values (%s, %s) on conflict do nothing",
+                         (user["id"], channel))
+    return {"ok": True}
+
+
+@api.patch("/follows/{channel}")
+async def select_channel(channel: ChannelId, body: Selection, user: User, db: DB):
+    await db.execute("update music.follows set selected = %s where user_id = %s and channel_id = %s",
+                     (body.selected, user["id"], channel))
+    return {"ok": True}
+
+
+@api.delete("/follows/{channel}")
+async def unfollow(channel: ChannelId, user: User, db: DB):
+    await db.execute("delete from music.follows where user_id = %s and channel_id = %s", (user["id"], channel))
+    return {"ok": True}
+
+
+@api.put("/favorites/{channel}/{track}")
+async def favorite(channel: ChannelId, track: Annotated[int, Field(gt=0, le=2**63 - 1)], user: User, db: DB):
+    async with db.transaction():
+        await lock_visible_channel(db, user["id"], channel)
+        await db.execute("""
+            insert into music.favorites (user_id, channel_id, track_id) values (%s, %s, %s) on conflict do nothing
+            """, (user["id"], channel, track))
+    return {"ok": True}
+
+
+@api.delete("/favorites/{channel}/{track}")
+async def unfavorite(channel: ChannelId, track: Annotated[int, Field(gt=0, le=2**63 - 1)], user: User, db: DB):
+    await db.execute("delete from music.favorites where user_id = %s and channel_id = %s and track_id = %s",
+                     (user["id"], channel, track))
+    return {"ok": True}
+
+
+@api.get("/top")
+async def top_played(response: Response, db: DB):
+    response.headers["Cache-Control"] = "private, max-age=60"
+    return await rows(db, """
+        select t.key as key, sum((t.value->>'plays')::bigint)::bigint as plays
+        from music.listening l
+        cross join lateral jsonb_each(l.activity->'tracks') t(key, value)
+        join music.channels c on c.id = split_part(t.key, ':', 1) and c.status = 'approved' and c.visibility = 'public'
+        group by t.key having sum((t.value->>'plays')::bigint) > 0
+        order by plays desc, t.key limit 30
+        """)
+
+
+@api.get("/listening")
+async def listening_history(user: User, db: DB):
+    history = await rows(db, """
+        select session_id, activity from music.listening where user_id = %s order by started desc, session_id limit 200
+        """, (user["id"],))
+    return [[row["session_id"], row["activity"]] for row in history]
+
+
+@api.put("/listening/{session_id}")
+async def save_listening(session_id: Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_-]{1,80}$")],
+                         body: Listening, request: Request, user: User, db: DB):
+    if request.headers.get("x-ttv-listener") != str(user["id"]):
+        raise HTTPException(409, "The signed-in listener changed.")
+    data = body.model_dump()
+    if len(json.dumps(data, ensure_ascii=False).encode()) > 262144:
+        raise HTTPException(413, "This listening session is too large.")
+    await db.execute("""
+        insert into music.listening as l (user_id, session_id, started, seconds, activity)
+        values (%s, %s, %s, %s, %s) on conflict (user_id, session_id) do update
+        set seconds = excluded.seconds, activity = excluded.activity where excluded.seconds > l.seconds
+        """, (user["id"], session_id, body.started, body.seconds, Jsonb(data)))
+    return {"ok": True}
+
+
+@api.get("/admin")
+async def admin_data(_admin: Admin, db: DB):
+    return {
+        "users": await rows(db, "select id, username, display_name, is_admin from music.users order by username"),
+        "channels": await rows(db, """
+            select id, title, owner_id, status, visibility, tier from music.channels order by status, id
+            """),
+    }
+
+
+@api.put("/admin/users/{user_id}")
+async def admin_edit_user(user_id: UUID, body: ProfileInput, _admin: Admin, db: DB):
+    await db.execute("update music.users set display_name = %s where id = %s", (body.display_name, user_id))
+    return {"ok": True}
+
+
+@api.delete("/admin/users/{user_id}")
+async def admin_delete_user(user_id: UUID, admin: Admin, db: DB):
+    if user_id == admin["id"]:
+        raise HTTPException(400, "Use Account settings to delete your own account.")
+    if not await one(db, "delete from music.users where id = %s and not is_admin returning id", (user_id,)):
+        raise HTTPException(404, "Deletable user not found.")
+    return {"ok": True}
+
+
+@api.post("/admin/channels/{channel}", status_code=201)
+@api.patch("/admin/channels/{channel}")
+async def admin_save_channel(channel: ChannelId, body: ChannelEdit, request: Request, _admin: Admin, db: DB):
+    if not body.owner_id and body.visibility == "private":
+        raise HTTPException(400, "Private channels need an owner.")
+    async with db.transaction():
+        if body.owner_id and not await one(db, "select id from music.users where id = %s for key share", (body.owner_id,)):
+            raise HTTPException(404, "Owner not found.")
+        fields = (body.title, body.owner_id, body.status, body.visibility, body.tier, channel)
+        if request.method == "POST":
+            if not await one(db, """
+                insert into music.channels (title, owner_id, status, visibility, tier, id)
+                values (%s, %s, %s, %s, %s, %s) on conflict (id) do nothing returning id
+                """, fields):
+                raise HTTPException(409, "This channel already exists. Edit it from the channel list.")
+        elif not await one(db, """
+            update music.channels set title = %s, owner_id = %s, status = %s, visibility = %s, tier = %s
+            where id = %s returning id
+            """, fields):
+            raise HTTPException(404, "Channel not found.")
+    return {"ok": True}
+
+
+@api.delete("/admin/channels/{channel}")
+async def admin_delete_channel(channel: ChannelId, _admin: Admin, db: DB):
+    await db.execute("delete from music.channels where id = %s", (channel,))
+    return {"ok": True}

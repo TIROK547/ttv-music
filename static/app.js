@@ -20,7 +20,7 @@ const CFG = Object.assign(
     name: "TTV Music",
     channels: [],
     legacyChannel: "",
-    theme: "terminal",
+    theme: "system",
     footerText: "",
     footerLinks: [],
   },
@@ -37,6 +37,8 @@ const MONO = 'ui-monospace,Menlo,Consolas,"Courier New",monospace';
 
 /* ---------- themes ---------- */
 const TH = {
+  dark: { viz: ["bars", "wave", "off"], band: 0.85 },
+  light: { viz: ["bars", "wave", "off"], band: 0.85 },
   terminal: { viz: ["ascii", "scope", "off"], band: 0.74, pixelArt: true },
   spotify: { viz: ["bars", "off"], band: 0.89 },
   cyberpunk: { viz: ["bars", "ring", "wave", "off"], city: true },
@@ -48,12 +50,16 @@ const TH = {
   vicecity: { viz: ["wave", "bars", "off"], artwork: "/static/vice-city.webp" },
 };
 const THEMES = Object.keys(TH);
+const systemDark = matchMedia("(prefers-color-scheme: dark)");
+const resolveTheme = (n) => n === "system" ? (systemDark.matches ? "dark" : "light") : n;
 
 /* ---------- icons ---------- */
 const IC = {
   note: ["M9 18V5l12-2v13M9 18a3 2 0 1 1-6 0 3 2 0 1 1 6 0m12-2a3 2 0 1 1-6 0 3 2 0 1 1 6 0"],
   library: ["M3 7h18v13H3zM5 4h14M9 12h6"],
   profile: ["M4 21a8 8 0 0 1 16 0M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0"],
+  explore: ["M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Zm-6-4-2.5 5.5L8 16l2.5-5.5L16 8Z"],
+  admin: ["M12 3l8 4v5c0 5-3 8-8 9-5-1-8-4-8-9V7l8-4Zm-3 9 2 2 4-4"],
   settings: ["M4 6h16M4 12h16M4 18h16M8 3v6m8 0v6m-6 0v6"],
   telegram: ["M3 11 21 4l-4 16-6-5-3 3v-6l9-5"],
   search: ["M21 21l-5-5m2-5a7 7 0 1 1-14 0 7 7 0 1 1 14 0"],
@@ -68,6 +74,7 @@ const IC = {
   heart: [
     "M12 21s-8-5.5-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 10c0 5.5-8 11-8 11z",
   ],
+  lyrics: ["M4 6h16M4 12h10M4 18h14"],
   viz: ["M5 20V10M10 20V4M15 20v-8M20 20V8"],
   expand: ["M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"],
   minimize: ["m5 9 7 7 7-7"],
@@ -104,24 +111,27 @@ const S = {
   rep: LS.get("rep", false),
   crossfade: Math.min(15, Math.max(0, Number(LS.get("crossfade", 0)) || 0)),
   theme: LS.get("theme", CFG.theme),
+  pref: "",
   viz: 0,
   sort: LS.get("sort", "new"),
   favOnly: false,
 };
 let legacyChannel = CFG.legacyChannel;
 const channels = new Map(CFG.channels.map(({ id, title }) => [id, title]));
-let selected = LS.get("channels", null);
-const favs = new Set(LS.get("favs", []));
+const channelInfo = new Map(CFG.channels.map((channel) => [channel.id, channel]));
+let account = null, playlistChannel = null, playlistTracks = null, channelFilter = "";
+let guestFollows = LS.get("follows", null);
+let follows = new Map();
+let followRevision = 0;
+let favs = new Set(LS.get("favs", []));
 const knownDurations = LS.get("durations", {});
-const activeChannels = () => {
-  const available = [...channels.keys()];
-  const matches = selected?.filter((id) => channels.has(id));
-  return matches?.length ? matches : available;
-};
+const activeChannels = () => [...follows].filter(([id, selected]) => selected && channels.has(id)).map(([id]) => id);
+const queueTracks = () => playlistTracks ? playlistTracks.map(byId).filter(Boolean) : playlistChannel ? T.filter((track) => track.channel === playlistChannel) : V;
 const trackKey = (t) => t.channel + ":" + t.id;
+const mediaBase = CFG.accounts ? "/api/media" : "/api";
 const mediaUrl = (kind, key) => {
   const [channel, id] = key.split(":");
-  return `/api/${kind}/${id}?channel=${encodeURIComponent(channel)}`;
+  return `${mediaBase}/${kind}/${id}?channel=${encodeURIComponent(channel)}`;
 };
 const durationOf = (t) => t?.duration > 0 ? t.duration : knownDurations[t?.id] || 0;
 const durationLabel = (duration) => Number.isFinite(duration) && duration > 0 ? fmt(duration) : "—";
@@ -161,10 +171,12 @@ const toast = (m) => {
 let CA = "255,176,0",
   CB = "255,208,90";
 function setTheme(n) {
-  if (!THEMES.includes(n)) n = THEMES.includes(CFG.theme) ? CFG.theme : "terminal";
+  if (n !== "system" && !THEMES.includes(n)) n = CFG.theme === "system" || THEMES.includes(CFG.theme) ? CFG.theme : "system";
+  S.pref = n;
+  LS.set("theme", n);
+  n = resolveTheme(n);
   S.theme = n;
   selectVisualizer(0);
-  LS.set("theme", n);
   document.documentElement.dataset.theme = n;
   if (TH[n].artwork || TH[n].pixelArt) $("#idle-art").src = TH[n].artwork || pixelArt();
   if (currentTrack) {
@@ -174,7 +186,7 @@ function setTheme(n) {
   CA = cs.getPropertyValue("--a-rgb").trim();
   CB = cs.getPropertyValue("--b-rgb").trim();
   $$(".seg button").forEach((b) =>
-    b.setAttribute("aria-pressed", b.dataset.th === n),
+    b.setAttribute("aria-pressed", b.dataset.th === S.pref),
   );
   document.querySelector("meta[name=theme-color]").content = cs
     .getPropertyValue("--bg")
@@ -183,6 +195,7 @@ function setTheme(n) {
   else bx.clearRect(0, 0, bg.width, bg.height);
 }
 $$(".seg button").forEach((b) => (b.onclick = () => setTheme(b.dataset.th)));
+systemDark.onchange = () => { if (S.pref === "system") setTheme("system"); };
 
 /* ---------- covers ---------- */
 const artCache = {};
@@ -249,7 +262,7 @@ function pixelArt() {
 }
 
 const fallbackArt = (t) => TH[S.theme].artwork || (TH[S.theme].pixelArt ? pixelArt() : genArt(t));
-const coverUrl = (t) => mediaUrl("cover", t.id) + "&v=2";
+const coverUrl = (t) => `${mediaUrl("cover", t.id)}&v=${encodeURIComponent(t.cover_revision || "2")}`;
 const coverSrc = (t) => t.cover ? coverUrl(t) : genArt(t);
 
 /* ---------- audio graph ---------- */
@@ -307,7 +320,7 @@ function selectPlayingTrack(track, fromHist) {
   cur = id;
   if (queuedNext === id) queuedNext = null;
   nextPick = null;
-  LS.set("last", id);
+  if (!account) LS.set("last", id);
   $("#cu").textContent = "0:00";
   $("#seek").value = 0;
   deck(track);
@@ -416,6 +429,9 @@ function deck(t) {
   }
   $("#du").textContent = durationLabel(au.duration > 0 && Number.isFinite(au.duration) ? au.duration : durationOf(t));
   $("#src").innerHTML = channelLink(t.channel, false);
+  $("#np-download").href = mediaUrl("download", t.id);
+  updateNowFollow();
+  markExplore?.();
   document.title = t.title + " · " + CFG.name;
   if (trackChanged && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
     for (const element of [$(".now-details"), $(".dock-meta")]) {
@@ -458,14 +474,15 @@ function renderNext() {
 }
 
 function nextId(d) {
-  if (!V.length) return null;
-  const i = V.findIndex((t) => t.id === cur);
-  if (i < 0) return V[0].id;
-  return V[(i + d + V.length) % V.length].id;
+  const queue = queueTracks();
+  if (!queue.length) return null;
+  const i = queue.findIndex((t) => t.id === cur);
+  if (i < 0) return queue[0].id;
+  return queue[(i + d + queue.length) % queue.length].id;
 }
 function step(d) {
   if (d > 0) return play(pickNext());
-  if (!V.length) return;
+  if (!queueTracks().length) return;
   if (d < 0) {
     if (au.currentTime > 3) {
       au.currentTime = 0;
@@ -480,14 +497,15 @@ function pickNext() {
   if (queuedNext !== null && byId(queuedNext)) return queuedNext;
   queuedNext = null;
   // the next track is decided early so it can be preloaded (and shown as "Up next")
-  if (nextPick !== null && nextPick !== cur && V.some((t) => t.id === nextPick))
+  const queue = queueTracks();
+  if (nextPick !== null && nextPick !== cur && queue.some((t) => t.id === nextPick))
     return nextPick;
   nextPick = null;
-  if (!V.length) return null;
-  if (S.shuf && V.length > 1) {
+  if (!queue.length) return null;
+  if (S.shuf && queue.length > 1) {
     let id;
     do {
-      id = V[Math.floor(Math.random() * V.length)].id;
+      id = queue[Math.floor(Math.random() * queue.length)].id;
     } while (id === cur);
     nextPick = id;
   } else nextPick = nextId(1);
@@ -531,7 +549,7 @@ function render() {
   const enabled = new Set(activeChannels());
   const available = T.filter((t) => enabled.has(t.channel));
   V = available.filter(
-    (t) => (!S.favOnly || favs.has(t.id)) &&
+    (t) => (!channelFilter || t.channel === channelFilter) && (!S.favOnly || favs.has(t.id)) &&
       `${t.title} ${t.artist} @${t.channel}`.toLowerCase().includes(q),
   );
   const sorting = {
@@ -564,7 +582,9 @@ function render() {
     ? (loadError ? "Library unavailable" : "Loading library…")
     : `${available.length} ${available.length === 1 ? "track" : "tracks"} · ${enabled.size} ${enabled.size === 1 ? "channel" : "channels"}`;
   $("#retry").hidden = !loadError && !unavailable.length;
+  $("#library-explore").hidden = enabled.size > 0 || Boolean(loadError) || lastTrackList === undefined;
   renderNext();
+  updateNowFollow();
 }
 $("#list").onclick = (event) => {
   const action = event.target.closest("button");
@@ -573,7 +593,10 @@ $("#list").onclick = (event) => {
   if (action.hasAttribute("data-f")) toggleFav(id);
   else if (action.hasAttribute("data-menu")) openTrackMenu(byId(id), action);
   else if (isActiveTrack(id)) openFullPlayer(action);
-  else play(id);
+  else {
+    playlistChannel = playlistTracks = null;
+    play(id);
+  }
 };
 document.addEventListener("error", (e) => {
   if (e.target instanceof HTMLImageElement && e.target.matches(".th img")) e.target.hidden = true;
@@ -591,14 +614,27 @@ $("#favf").onclick = (e) => {
   render();
 };
 
-function toggleFav(id) {
-  favs.has(id) ? favs.delete(id) : favs.add(id);
-  LS.set("favs", [...favs]);
+async function toggleFav(id) {
+  const liked = !favs.has(id);
+  const listener = account?.id;
+  if (listener) {
+    const [channel, track] = id.split(":");
+    try {
+      await communityApi(`/favorites/${channel}/${track}`, liked ? "PUT" : "DELETE");
+    } catch (error) {
+      toast(error.message);
+      return;
+    }
+    if (account?.id !== listener) return;
+  }
+  liked ? favs.add(id) : favs.delete(id);
+  if (!account) LS.set("favs", [...favs]);
   const b = document.querySelector(`li[data-id="${id}"] [data-f]`);
   if (b) {
     b.setAttribute("aria-pressed", favs.has(id));
     b.innerHTML = ic("heart", favs.has(id));
   }
+  if (S.favOnly) render();
   favUI();
   toast(favs.has(id) ? "Added to favorites" : "Removed from favorites");
 }
@@ -714,7 +750,7 @@ A.forEach((a) => {
   const updateDuration = g(() => {
     const t = byId(cur);
     if (!t) return;
-    if (Number.isFinite(a.duration) && a.duration > 0 && !t.duration && knownDurations[t.id] !== a.duration) {
+    if (!account && Number.isFinite(a.duration) && a.duration > 0 && !t.duration && knownDurations[t.id] !== a.duration) {
       knownDurations[t.id] = a.duration;
       LS.set("durations", knownDurations);
       const time = $(`[data-id="${t.id}"] .track-time`);
@@ -855,8 +891,8 @@ const dockExpand = $("#dock-expand");
 const playerMotionPreference = matchMedia("(prefers-reduced-motion: reduce)");
 const fullPlayerClip = "inset(0% 0% 0% 0% round 0px)";
 let fullPlayerOpener, playerOrigin, playerAnimation = null, playerClosing = false;
-const playerViewButton = $("#player-view-toggle");
-const playerViewOptions = $("#player-view-options");
+const lyricsButton = $("#lyrics-button");
+const focusButton = $("#focus-button");
 const lyricsToggle = $("#lyrics-toggle");
 const focusToggle = $("#focus-toggle");
 const lyricsPanel = $("#lyrics-panel");
@@ -959,7 +995,8 @@ function toggleAllLyrics() {
 lyricsList.ondblclick = toggleAllLyrics;
 
 async function refreshLyrics() {
-  playerViewButton.disabled = !currentTrack;
+  lyricsButton.disabled = focusButton.disabled = !currentTrack;
+  lyricsButton.setAttribute("aria-pressed", lyricsToggle.checked);
   $("#player-share").disabled = !currentTrack;
   const visible = Boolean(currentTrack && lyricsToggle.checked && fullPlayer.open);
   fullPlayer.classList.toggle("show-lyrics", visible);
@@ -1014,15 +1051,14 @@ async function refreshLyrics() {
   }
 }
 
-function setPlayerViewOpen(open) {
-  playerViewOptions.hidden = !open;
-  playerViewButton.setAttribute("aria-expanded", String(open));
-}
-
-playerViewButton.onclick = () => setPlayerViewOpen(playerViewOptions.hidden);
-playerViewButton.parentElement.addEventListener("focusout", (event) => {
-  if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setPlayerViewOpen(false);
-});
+lyricsButton.onclick = () => {
+  lyricsToggle.checked = !lyricsToggle.checked;
+  refreshLyrics();
+};
+focusButton.onclick = () => {
+  focusToggle.checked = !focusToggle.checked;
+  focusToggle.onchange();
+};
 lyricsToggle.onchange = refreshLyrics;
 
 function hideFocusControls() {
@@ -1032,7 +1068,6 @@ function hideFocusControls() {
   if (document.activeElement?.closest("#full-player .dialog-head, #full-player #deck")) {
     fullPlayer.focus({ preventScroll: true });
   }
-  setPlayerViewOpen(false);
 }
 
 function revealFocusControls() {
@@ -1044,6 +1079,7 @@ function revealFocusControls() {
 
 function leaveFocus() {
   focusToggle.checked = false;
+  focusButton.setAttribute("aria-pressed", "false");
   fullPlayer.classList.remove("focus-mode");
   hideFocusControls();
   if (ownsFullscreen && document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -1052,6 +1088,7 @@ function leaveFocus() {
 
 focusToggle.onchange = async () => {
   if (!focusToggle.checked) return leaveFocus();
+  focusButton.setAttribute("aria-pressed", "true");
   fullPlayer.classList.add("focus-mode");
   revealFocusControls();
   if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
@@ -1066,7 +1103,6 @@ document.addEventListener("fullscreenchange", () => {
   if (ownsFullscreen && !document.fullscreenElement) leaveFocus();
 });
 fullPlayer.addEventListener("click", (event) => {
-  if (!event.target.closest(".player-view")) setPlayerViewOpen(false);
   revealFocusControls();
 });
 fullPlayer.addEventListener("input", revealFocusControls);
@@ -1117,11 +1153,9 @@ function minimizeFullPlayer(event) {
 }
 
 fullPlayer.addEventListener("cancel", (event) => {
-  if (playerViewOptions.hidden && !focusToggle.checked) return minimizeFullPlayer(event);
+  if (!focusToggle.checked) return minimizeFullPlayer(event);
   event.preventDefault();
-  if (playerViewOptions.hidden) return leaveFocus();
-  setPlayerViewOpen(false);
-  playerViewButton.focus();
+  leaveFocus();
   revealFocusControls();
 });
 fullPlayer.querySelector("form").addEventListener("submit", minimizeFullPlayer);
@@ -1129,7 +1163,6 @@ fullPlayer.querySelector("form").addEventListener("submit", minimizeFullPlayer);
 fullPlayer.addEventListener("close", () => {
   if (fullPlayer.open) return;
   leaveFocus();
-  setPlayerViewOpen(false);
   refreshLyrics();
   playerAnimation?.cancel();
   playerAnimation = null;
@@ -1187,8 +1220,9 @@ addEventListener("keydown", (e) => {
   else if (k === "f") $("#fav").click();
   else if (k === "v") $("#vizb").click();
   else if (k === "t") {
-    setTheme(THEMES[(THEMES.indexOf(S.theme) + 1) % THEMES.length]);
-    toast("Theme: " + S.theme);
+    const order = ["system", ...THEMES];
+    setTheme(order[(order.indexOf(S.pref) + 1) % order.length]);
+    toast("Theme: " + S.pref);
   } else if (e.key === "/") {
     if (fullPlayer.open) return;
     e.preventDefault();
@@ -1521,6 +1555,36 @@ function frame(t) {
 const cacheLimit = $("#cache-limit");
 const cacheStatus = $("#cache-status");
 let savedCacheLimit = cacheLimit.value;
+const clearCache = $("#clear-cache");
+const clearCacheStatus = $("#clear-cache-status");
+clearCache.onclick = async () => {
+  clearCache.disabled = true;
+  clearCacheStatus.hidden = false;
+  clearCacheStatus.textContent = "Clearing saved files…";
+  loadVersion++;
+  loading = false;
+  try {
+    const worker = await offlineWorker;
+    if (worker) {
+      await new Promise((resolve, reject) => {
+        const channel = new MessageChannel();
+        const timer = setTimeout(() => { channel.port1.close(); reject(new Error()); }, 10000);
+        channel.port1.onmessage = ({ data }) => {
+          clearTimeout(timer);
+          channel.port1.close();
+          data.ok ? resolve() : reject(new Error());
+        };
+        worker.postMessage({ type: "clear-cache" }, [channel.port2]);
+      });
+    }
+    await window.caches?.delete("tw-library");
+    clearCacheStatus.textContent = "Cache cleared.";
+  } catch {
+    clearCacheStatus.textContent = "Could not clear the cache. Try again after reloading.";
+  } finally {
+    clearCache.disabled = false;
+  }
+};
 
 function requestCacheLimit(limit) {
   const worker = navigator.serviceWorker?.controller;
@@ -1548,48 +1612,87 @@ cacheLimit.onchange = () => requestCacheLimit(Number(cacheLimit.value));
 
 /* ---------- channels and data ---------- */
 let lastTrackList, loadError = "", missingChannels = [], loading = false, usingSavedList = false;
+let loadVersion = 0;
 function channelLink(id, icon) {
   return `<a href="https://t.me/${encodeURIComponent(id)}" target="_blank" rel="noopener">${icon ? ic("telegram") : ""}@${esc(id)}</a>`;
 }
 
 function showChannelOptions() {
-  const active = new Set(activeChannels());
-  $("#channel-options").innerHTML = [...channels].map(([id, title]) =>
-    `<label class="channel-option"><input type="checkbox" value="${id}" ${active.has(id) ? "checked" : ""}>
-      <span>${title ? esc(title) + " · " : ""}@${esc(id)}</span></label>`
+  const available = [...follows].filter(([id]) => channels.has(id));
+  $("#channel-options").innerHTML = available.map(([id, selected]) =>
+    `<label class="channel-option"><input type="checkbox" value="${esc(id)}" ${selected ? "checked" : ""}>
+      <span>${channels.get(id) ? esc(channels.get(id)) + " · " : ""}@${esc(id)}</span>
+      <button type="button" class="chip" data-open="${esc(id)}">Open</button></label>`
   ).join("");
-  $("#channel-note").textContent = channels.size ? "" : "No channels are available yet.";
+  $("#channel-note").textContent = available.length ? "" : "Follow a channel to add it to your playlist.";
 }
 
+const channelName = (id) => channels.get(id) || "@" + id;
 function updateChannelLinks() {
   const active = activeChannels();
-  $("#channel-rail").innerHTML = active.map((id) => `<li>${channelLink(id, true)}</li>`).join("");
-  $("#archive-empty").hidden = !!active.length;
-  $("#archive-links").innerHTML = active.map((id) =>
-    `<li><a class="btn" href="/api/download-all?channel=${encodeURIComponent(id)}" download><span>${ic("dl")}</span>@${esc(id)} ZIP</a></li>`
+  if (channelFilter && !active.includes(channelFilter)) channelFilter = "";
+  $("#channel-rail").innerHTML = active.map((id) =>
+    `<li><a href="#library" data-channel="${esc(id)}"${id === channelFilter ? ' aria-current="true"' : ""}>${ic("telegram")}<span>${esc(channelName(id))}</span></a></li>`).join("");
+  const filter = $("#channel-filter");
+  filter.hidden = active.length < 2;
+  filter.innerHTML = `<option value="">All channels</option>` + active.map((id) =>
+    `<option value="${esc(id)}">${esc(channelName(id))}</option>`).join("");
+  filter.value = channelFilter;
+  const archived = [...channelInfo.values()].filter((channel) => channel.archive);
+  $("#archive-empty").hidden = !!archived.length;
+  $("#archive-links").innerHTML = archived.map(({ id }) =>
+    `<li><a class="btn" href="${mediaBase}/download-all?channel=${encodeURIComponent(id)}" download><span>${ic("dl")}</span>@${esc(id)} ZIP</a></li>`
   ).join("");
 }
 
-$("#channel-options").onchange = (event) => {
-  const checked = $$("#channel-options input:checked").map((input) => input.value);
-  if (!checked.length) {
-    event.target.checked = true;
-    $("#channel-note").textContent = "Keep at least one channel selected.";
-    return;
-  }
-  $("#channel-note").textContent = "";
-  selected = checked;
-  LS.set("channels", selected);
+function openChannel(id) {
+  channelFilter = id;
+  playlistChannel = playlistTracks = null;
   updateChannelLinks();
   render();
+}
+$("#channel-rail").onclick = (event) => {
+  const link = event.target.closest("[data-channel]");
+  if (!link) return;
+  openChannel(link.dataset.channel === channelFilter ? "" : link.dataset.channel);
+};
+$("#channel-filter").onchange = (event) => openChannel(event.target.value);
+$("#channel-options").onclick = (event) => {
+  const open = event.target.closest("[data-open]");
+  if (!open) return;
+  event.preventDefault();
+  openChannel(open.dataset.open);
+  location.hash = "#library";
+};
+$("#channel-options").onchange = async ({ target }) => {
+  const { value, checked } = target;
+  const listener = account?.id;
+  target.disabled = true;
+  try {
+    if (listener) await communityApi(`/follows/${value}`, "PATCH", { selected: checked });
+    if (account?.id !== listener) return;
+    follows.set(value, checked);
+    followRevision++;
+    if (!listener) saveGuestFollows();
+    playlistChannel = playlistTracks = null;
+    updateChannelLinks();
+    render();
+  } catch (error) {
+    target.checked = !checked;
+    $("#channel-note").textContent = error.message;
+  } finally {
+    target.disabled = false;
+  }
 };
 
-async function load(poll) {
-  if (loading) return;
+async function load(poll = false, force = false) {
+  if (loading && !force) return;
   loading = true;
+  const version = ++loadVersion;
+  const followVersion = followRevision;
   try {
-    const url = "/api/tracks";
-    const cache = await window.caches?.open("tw-library").catch(() => null);
+    const url = CFG.accounts ? "/api/catalog" : "/api/tracks";
+    const cache = CFG.accounts || clearCache.disabled ? null : await window.caches?.open("tw-library").catch(() => null);
     const saved = await cache?.match(url).catch(() => null);
     let response;
     try {
@@ -1611,21 +1714,37 @@ async function load(poll) {
     const fromCache = response === saved;
     const missing = (response.headers.get("X-Unavailable-Channels") || "").split(",").filter(Boolean);
     const data = await response.clone().text();
+    if (version !== loadVersion) return;
     const changed = data !== lastTrackList || missing.join(",") !== missingChannels.join(",") ||
       fromCache !== usingSavedList || loadError;
     if (changed) {
-      const items = JSON.parse(data);
+      const payload = JSON.parse(data);
+      const items = CFG.accounts ? payload.tracks : payload;
       if (!Array.isArray(items)) throw new Error("Could not load tracks.");
+      if (CFG.accounts && payload.listener !== (account?.id ?? null)) {
+        await refreshAccount();
+        if (version !== loadVersion || payload.listener !== (account?.id ?? null)) return;
+      }
       usingSavedList = fromCache;
-      let newChannel = false;
+      if (CFG.accounts) {
+        channels.clear();
+        channelInfo.clear();
+        for (const channel of payload.channels) {
+          channels.set(channel.id, channel.title);
+          channelInfo.set(channel.id, channel);
+        }
+        if (account && followVersion === followRevision) {
+          follows = new Map(payload.follows.map(({ channel_id, selected }) => [channel_id, selected]));
+        }
+      }
       for (const t of items) {
         if (!channels.has(t.channel)) {
           channels.set(t.channel, "");
-          newChannel = true;
+          channelInfo.set(t.channel, { id: t.channel, title: "", archive: false });
         }
       }
       if (!legacyChannel && channels.size === 1) legacyChannel = channels.keys().next().value;
-      if (legacyChannel && [...favs].some((id) => typeof id === "number")) {
+      if (!account && legacyChannel && [...favs].some((id) => typeof id === "number")) {
         for (const id of favs) {
           if (typeof id !== "number") continue;
           favs.delete(id);
@@ -1637,14 +1756,15 @@ async function load(poll) {
       lastTrackList = data;
       missingChannels = missing;
       loadError = "";
-      if (newChannel) {
-        showChannelOptions();
-        updateChannelLinks();
-      }
+      if (!account) applyGuestFollows();
+      if (CFG.accounts && cur !== null && !byId(cur)) clearPlayer();
+      showChannelOptions();
+      updateChannelLinks();
       render();
+      renderExplore();
       renderSharedTrack();
       if (cur === null) {
-        const last = LS.get("last", null);
+        const last = account ? null : LS.get("last", null);
         const key = typeof last === "number" ? legacyChannel + ":" + last : last;
         const shared = byId(sharedKey);
         const t = shared || byId(key);
@@ -1658,13 +1778,14 @@ async function load(poll) {
       await cache.put(url, response).catch(() => {});
     }
   } catch (error) {
-    if (!poll || lastTrackList === undefined) {
+    if (version === loadVersion && (!poll || lastTrackList === undefined)) {
       loadError = error.message || "Could not load tracks.";
       render();
+      renderExplore();
       renderSharedTrack();
     }
   } finally {
-    loading = false;
+    if (version === loadVersion) loading = false;
   }
 }
 
@@ -1783,10 +1904,53 @@ const sessionId = (() => {
     return id;
   }
 })();
-const sessionKey = "listening_" + sessionId;
-const listening = LS.get(sessionKey, { started: Date.now(), seconds: 0, days: {}, tracks: {} });
+const guestSessionKey = "listening_" + sessionId;
+const newListening = () => ({ started: Date.now(), seconds: 0, days: {}, tracks: {} });
+let sessionKey = guestSessionKey;
+let listening = LS.get(sessionKey, newListening());
+let accountHistory = [];
 let sample = null, playCounted = false, dirty = false, lastSave = 0, lastProfileRender = 0;
+let pendingListeningSave;
 const dayKey = (date) => [date.getFullYear(), date.getMonth() + 1, date.getDate()].join("-");
+
+function clearPlayer() {
+  stopListening(au);
+  finishFade();
+  A.forEach(releaseAudio);
+  cur = currentTrack = pre = nextPick = queuedNext = playlistChannel = playlistTracks = null;
+  hist = [];
+  for (const dialog of [fullPlayer, trackMenu, $("#share-dialog")]) if (dialog.open) dialog.close();
+  for (const img of [$("#cover"), $("#dock-cover"), qr]) {
+    img.onerror = null;
+    img.removeAttribute("src");
+    img.hidden = true;
+  }
+  document.body.classList.remove("has-track", "shared-is-current");
+  $("#ttl").textContent = $("#dock-title").textContent = "Nothing playing";
+  $("#art").textContent = "Choose a track from the library.";
+  $("#dock-artist").textContent = $("#src").textContent = "";
+  $("#follow-now").hidden = true;
+  $("#cu").textContent = "0:00";
+  $("#du").textContent = "—";
+  $("#seek").value = 0;
+  document.title = CFG.name;
+  if ("mediaSession" in navigator) navigator.mediaSession.metadata = null;
+  refreshLyrics();
+  favUI();
+}
+
+function switchListening(listener) {
+  accountHistory = [];
+  dirty = false;
+  pendingListeningSave = undefined;
+  if (!listener) {
+    sessionKey = guestSessionKey;
+    listening = LS.get(sessionKey, newListening());
+    return;
+  }
+  sessionKey = "listening_" + Date.now().toString(36) + "-" + crypto.getRandomValues(new Uint32Array(2)).join("-");
+  listening = newListening();
+}
 
 function startSample(a) {
   sample = { position: a.currentTime, time: performance.now() };
@@ -1804,18 +1968,19 @@ function recordListening(a) {
   const date = new Date();
   const day = dayKey(date);
   const item = listening.tracks[track.id] ??= {
-    title: track.title, artist: track.artist, seconds: 0, plays: 0,
+    title: [...track.title].slice(0, 300).join(""), artist: [...track.artist].slice(0, 300).join(""), seconds: 0, plays: 0,
   };
   if (!listening.seconds) listening.started = date.getTime();
   listening.seconds += advanced;
   listening.days[day] = (listening.days[day] || 0) + advanced;
   item.seconds += advanced;
+  item.last_played = date.getTime();
   if (!playCounted) {
     item.plays++;
     if (offlineWorker) {
       const [channel, id] = track.id.split(":");
       const duration = durationOf(track) || a.duration;
-      offlineWorker.then((worker) => worker?.postMessage({ type: "track-played", channel, id, duration }))
+      offlineWorker.then((worker) => worker?.postMessage({ type: "track-played", channel, id, duration, managed: CFG.accounts }))
         .catch(() => {});
     }
   }
@@ -1826,16 +1991,24 @@ function recordListening(a) {
 }
 
 function saveListening() {
-  if (!dirty) return;
-  LS.set(sessionKey, listening);
+  if (!dirty) return pendingListeningSave;
   dirty = false;
   lastSave = performance.now();
+  if (!account) {
+    LS.set(sessionKey, listening);
+    return;
+  }
+  const key = sessionKey;
+  pendingListeningSave = communityApi(`/listening/${key}`, "PUT", listening, true).catch(() => {
+    if (key === sessionKey) dirty = true;
+  });
+  return pendingListeningSave;
 }
 
 function stopListening(a) {
   recordListening(a);
   sample = null;
-  saveListening();
+  return saveListening();
 }
 
 addEventListener("pagehide", () => {
@@ -1853,6 +2026,12 @@ addEventListener("storage", (event) => {
 });
 
 function listeningSessions() {
+  if (account) {
+    const sessions = new Map(accountHistory);
+    sessions.set(sessionKey, listening);
+    return [...sessions].filter(([, session]) => session.seconds > 0)
+      .sort(([, a], [, b]) => b.started - a.started);
+  }
   const sessions = new Map([[sessionKey, listening]]);
   try {
     for (const key of Object.keys(localStorage)) {
@@ -1870,7 +2049,7 @@ function listeningSessions() {
 function renderProfile() {
   lastProfileRender = performance.now();
   const sessions = listeningSessions();
-  const days = new Map(), tracks = new Map();
+  const days = new Map(), tracks = new Map(), artists = new Map(), sources = new Map();
   let total = 0;
   for (const [, session] of sessions) {
     total += session.seconds;
@@ -1882,12 +2061,24 @@ function renderProfile() {
       const item = tracks.get(id);
       item.seconds += track.seconds;
       item.plays += track.plays;
+      item.last_played = Math.max(item.last_played || 0, track.last_played || session.started);
+      if (track.artist) artists.set(track.artist, (artists.get(track.artist) || 0) + track.seconds);
+      const channel = id.split(":")[0];
+      if (id.includes(":")) sources.set(channel, (sources.get(channel) || 0) + track.seconds);
     }
   }
   $("#session-time").textContent = fmt(listening.seconds);
   $("#total-time").textContent = fmt(total);
-  $("#total-tracks").textContent = tracks.size.toLocaleString();
+  $("#total-tracks").textContent = [...tracks.values()].reduce((plays, track) => plays + track.plays, 0).toLocaleString();
   const today = new Date();
+  const streakDay = new Date(today);
+  if (!days.get(dayKey(streakDay))) streakDay.setDate(streakDay.getDate() - 1);
+  let streak = 0;
+  while (days.get(dayKey(streakDay))) {
+    streak++;
+    streakDay.setDate(streakDay.getDate() - 1);
+  }
+  $("#listening-streak").textContent = `${streak} ${streak === 1 ? "day" : "days"}`;
   const week = Array.from({ length: 7 }, (_, index) => {
     const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6 + index);
     return { date, seconds: days.get(dayKey(date)) || 0 };
@@ -1911,6 +2102,17 @@ function renderProfile() {
       <span class="track-meter" aria-hidden="true"><i style="--value:${track.seconds / top[0].seconds * 100}%"></i></span>
     </li>`).join("");
 
+  const recent = [...tracks.values()].sort((a, b) => b.last_played - a.last_played).slice(0, 5);
+  $("#recent-tracks").innerHTML = recent.map((track) => `<li><strong dir="auto">${esc(track.title)}</strong>
+    <small dir="auto">${esc(track.artist || "Unknown artist")}</small></li>`).join("") || "<li>No plays yet.</li>";
+  const topOf = (items) => [...items].sort((a, b) => b[1] - a[1])[0]?.[0];
+  const source = topOf(sources);
+  const insights = [
+    ["Top artist", topOf(artists) || "—"], ["Top channel", source ? (channels.get(source) || "@" + source) : "—"],
+    ["Channels followed", [...follows.keys()].filter((id) => channels.has(id)).length], ["Favorites", favs.size],
+  ];
+  $("#profile-insights").innerHTML = insights.map(([label, value]) => `<div><dt>${label}</dt><dd dir="auto">${esc(value)}</dd></div>`).join("");
+
   const stamp = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
   $("#sessions-empty").hidden = !!sessions.length;
   $("#session-list").innerHTML = sessions.map(([key, session]) => {
@@ -1922,8 +2124,8 @@ function renderProfile() {
 }
 
 function showPage(focus = false) {
-  const requested = location.hash.slice(1);
-  const page = ["settings", "profile"].includes(requested) ? requested : "library";
+  const requested = location.hash.slice(1).split(/[/?]/, 1)[0];
+  const page = ["settings", "profile", "explore", "account", "admin"].includes(requested) ? requested : "library";
   for (const link of $$(".navigation a")) {
     if (link.hash === "#" + page) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -1932,6 +2134,7 @@ function showPage(focus = false) {
     section.hidden = section.id !== "page-" + page;
   }
   if (page === "profile") renderProfile();
+  renderCommunityPage(page);
   if (focus) {
     window.scrollTo(0, 0);
     $(`#${page}-title`).focus({ preventScroll: true });
@@ -1967,10 +2170,3 @@ favUI();
 addEventListener("resize", resizeBg);
 resizeViz();
 requestAnimationFrame(frame);
-showPage();
-showChannelOptions();
-updateChannelLinks();
-renderSharedTrack();
-load();
-addEventListener("online", () => load());
-setInterval(() => load(true), 300000);
