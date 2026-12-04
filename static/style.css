@@ -1813,3 +1813,8 @@ select:hover, .search:hover { background: color-mix(in srgb, var(--tx) 10%, tran
 @media (max-width: 700px) { #full-player .np-actions { margin-top: 10px; } }
 #full-player .now-heading { display: none; }
 #full-player.focus-mode:not(.show-lyrics) .stage { width: min(72vw, 52dvh, 30rem); }
+#full-player.focus-mode .player-header-actions { margin-inline: 0; }
+@media (max-height: 550px) {
+  #full-player.focus-mode:not(.show-lyrics) .stage { width: min(72vw, calc(100dvh - 215px), 30rem); }
+}
+#full-player.focus-mode .player-header-actions { margin-inline: auto 0; }
