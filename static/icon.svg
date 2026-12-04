@@ -1,5 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="12" fill="#8b8d94"/>
-  <rect x="4" y="4" width="56" height="56" rx="8" fill="#26272b"/>
-  <path fill="#f5f5f3" d="M12 14h40v8H37v21c0 5-5 9-12 10-5 1-9-1-9-5 0-5 6-10 13-10V22H12Z"/>
+  <style>
+    @media (prefers-color-scheme: dark) {
+      .favicon { fill: #f4f3f0; stroke: #35343a; }
+    }
+  </style>
+  <defs>
+    <path id="note" d="M9 10h46l3 13h-3c-2-6-5-8-11-8h-7v27c0 8-7 14-16 14-6 0-10-3-10-7 0-6 7-11 14-11 2 0 3.5.4 5 1.2V15h-9c-6 0-9 2-12 8H6z"/>
+  </defs>
+  <use class="favicon" href="#note" fill="#35343a" stroke="#f4f3f0" stroke-width="4" stroke-linejoin="round" paint-order="stroke"/>
 </svg>

@@ -28,7 +28,10 @@
     <canvas id="bg" aria-hidden="true"></canvas>
     <div class="shell">
       <aside class="sidebar" aria-label="Sidebar">
-        <a class="brand" href="#library"><img class="brand-icon" src="/static/icon.svg" width="46" height="46" alt=""><span class="brand-name">{{SITE_NAME}}</span></a>
+        <a class="brand" href="#library">
+          <svg class="brand-icon" viewBox="0 0 64 64" width="46" height="46" fill="currentColor" aria-hidden="true"><use href="/static/icon.svg#note"/></svg>
+          <span class="brand-name">{{SITE_NAME}}</span>
+        </a>
         <nav class="navigation" aria-label="Main">
           <a href="#library" aria-current="page"><span data-ic="library"></span>Library</a>
           <a href="#explore"><span data-ic="explore"></span>Explore</a>
