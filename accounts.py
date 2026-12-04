@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from psycopg import AsyncConnection, OperationalError
+from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 from psycopg_pool import PoolTimeout
 from pydantic import BaseModel, EmailStr, Field, StringConstraints, model_validator
@@ -106,6 +107,8 @@ class ListenedTrack(BaseModel):
     seconds: Annotated[float, Field(ge=0, le=31_536_000)]
     plays: Annotated[int, Field(ge=0, le=10_000_000)]
     last_played: Annotated[int, Field(ge=0, le=4_102_444_800_000)] = 0
+    plays_by_day: dict[Annotated[str, StringConstraints(pattern=r"^[0-9]{1,6}$")],
+                       Annotated[int, Field(ge=0, le=10_000_000)]] = Field(default_factory=dict, max_length=366)
 
 
 async def database(request: Request):
@@ -304,6 +307,20 @@ async def check_password(request, db, user, password):
     await limit(request, db, "settings", 30, user["id"])
     if not await valid_password(password, user):
         raise HTTPException(401, "The current password is incorrect.")
+
+
+@api.put("/account/username")
+async def change_username(body: Credentials, request: Request, user: User, db: DB):
+    await check_password(request, db, user, body.password)
+    try:
+        updated = await one(db, """
+            update music.users set username = %s where id = %s and password_hash = %s returning id
+            """, (body.username, user["id"], user["password_hash"]))
+    except UniqueViolation as error:
+        raise HTTPException(409, "That username is already taken.") from error
+    if not updated:
+        raise HTTPException(401, "Sign in with your current password.")
+    return {"ok": True}
 
 
 async def revoke_credentials(db, user_id):
@@ -520,14 +537,32 @@ async def unfavorite(channel: ChannelId, track: Annotated[int, Field(gt=0, le=2*
 
 
 @api.get("/top")
-async def top_played(response: Response, db: DB):
+async def top_played(response: Response, db: DB, period: Literal["all", "week"] = "all"):
     response.headers["Cache-Control"] = "private, max-age=60"
-    return await rows(db, """
-        select t.key as key, sum((t.value->>'plays')::bigint)::bigint as plays
+    if period == "week":
+        date_filter = """
+            cross join (select floor(extract(epoch from now()) / 86400)::int as utc_day) bounds
+            cross join lateral (
+                select coalesce(sum(d.plays::bigint), 0) as recorded,
+                       coalesce(sum(d.plays::bigint) filter (where d.day::int between bounds.utc_day - 6 and bounds.utc_day), 0) as recent
+                from jsonb_each_text(t.value->'plays_by_day') as d(day, plays)
+            ) counts
+            where greatest(l.started, coalesce((t.value->>'last_played')::bigint, 0)) >= (bounds.utc_day - 6)::bigint * 86400000
+            """
+        # Older sessions have only a total. Use the undated portion when the whole session is in range.
+        plays = """least((t.value->>'plays')::bigint, counts.recent + case
+            when l.started >= (bounds.utc_day - 6)::bigint * 86400000 and l.started < (bounds.utc_day + 1)::bigint * 86400000
+            then greatest(0, (t.value->>'plays')::bigint - counts.recorded) else 0 end)"""
+    else:
+        date_filter = ""
+        plays = "(t.value->>'plays')::bigint"
+    return await rows(db, f"""
+        select t.key as key, sum({plays})::bigint as plays
         from music.listening l
         cross join lateral jsonb_each(l.activity->'tracks') t(key, value)
         join music.channels c on c.id = split_part(t.key, ':', 1) and c.status = 'approved' and c.visibility = 'public'
-        group by t.key having sum((t.value->>'plays')::bigint) > 0
+        {date_filter}
+        group by t.key having sum({plays}) > 0
         order by plays desc, t.key limit 30
         """)
 

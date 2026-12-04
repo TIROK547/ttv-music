@@ -36,7 +36,7 @@ It includes a searchable player, public Explore playlists, optional accounts, an
    ```
 
    Reload the app and open **Admin**. Add existing Telegram channels or approve requests, assign an owner, and select **Normal** or **Featured**. Run the GitHub sync workflow to publish the first playlists; new approvals and tier changes are picked up on the next successful sync.
-5. To enable optional password recovery, set `RESEND_API_KEY` and `RECOVERY_FROM` (an address on your verified Resend domain) in the app environment. Users add and verify their address in **Settings → Security**. Username/password sign-up works without any mail configuration.
+5. To enable optional password recovery, set `RESEND_API_KEY` and `RECOVERY_FROM` (an address on your verified Resend domain) in the app environment. Users add and verify their address in **Settings → Account**, where they can also change their username, change their password, or sign out. Username/password sign-up works without any mail configuration.
 
 To request a channel, sign in and open **Profile → Your channels**. Paste a public Telegram username, a `t.me/username` link, or an invite link such as `t.me/+…`. The request shows **Awaiting review** in both Profile and **Admin → Channels**. In Admin, set the status to **Approved** and save. Tracks appear after the sync job successfully imports them. You can run **Sync Telegram library** manually in GitHub Actions.
 
@@ -208,6 +208,8 @@ Pass `?channel=<username>` to target a channel. The public track list includes a
 `Space` play/pause, `N`/`P` next/previous, `Left`/`Right` seek 10s, `Up`/`Down` volume, `M` mute, `S` shuffle, `R` repeat, `F` favorite, `V` visualizer, `T` theme, `/` search, `?` help.
 
 On touch screens, swipe up on the player dock to open the full-screen player. Swipe down on its header or artwork to return to the dock. Swipe left or right on the dock or artwork for the next or previous track.
+
+On mobile, swipe left or right across the main page to move between **Home**, **Library**, **For You**, and **Discover**. The hamburger menu offers the same destinations. Shared track links still open directly in the library.
 
 ## Project layout
 

@@ -28,7 +28,7 @@
     <canvas id="bg" aria-hidden="true"></canvas>
     <div class="shell">
       <aside class="sidebar" aria-label="Sidebar">
-        <a class="brand" href="#library">
+        <a class="brand" href="#home">
           <svg class="brand-icon" viewBox="0 0 64 64" width="46" height="46" fill="currentColor" aria-hidden="true"><use href="/static/icon.svg#note"/></svg>
           <span class="brand-name">{{SITE_NAME}}</span>
         </a>
@@ -36,8 +36,10 @@
           <span data-ic="menu"></span><span data-ic="close"></span>
         </button>
         <nav class="navigation" id="main-nav" aria-label="Main">
-          <a href="#library" aria-current="page"><span data-ic="library"></span>Library</a>
-          <a href="#explore"><span data-ic="explore"></span>Explore</a>
+          <a href="#home" aria-current="page"><span data-ic="home"></span>Home</a>
+          <a href="#library"><span data-ic="library"></span>Library</a>
+          <a href="#explore"><span data-ic="spark"></span>For You</a>
+          <a href="#explore/~channels"><span data-ic="explore"></span>Discover</a>
           <a href="#profile"><span data-ic="profile"></span>Profile</a>
           <a href="#settings"><span data-ic="settings"></span>Settings</a>
           <a href="#admin" id="admin-nav" hidden><span data-ic="admin"></span>Admin</a>
@@ -51,7 +53,36 @@
       </aside>
 
       <main>
-        <div class="library-page" id="page-library">
+        <section class="home-page" id="page-home" aria-labelledby="home-title">
+          <header class="page-head"><h1 id="home-title" tabindex="-1">Home</h1></header>
+          <nav class="home-links" aria-label="Browse music">
+            <a class="btn" href="#library"><span data-ic="library"></span>Library</a>
+            <a class="btn" href="#explore"><span data-ic="spark"></span>For You</a>
+            <a class="btn" href="#explore/~channels"><span data-ic="explore"></span>Discover</a>
+          </nav>
+          <p id="home-status" role="status">Loading music…</p>
+          <button type="button" class="btn" id="home-retry" hidden>Retry</button>
+          <section class="home-section" aria-labelledby="home-library-title" hidden>
+            <div class="home-section-head"><h2 id="home-library-title">Your library</h2><a href="#library">View library</a></div>
+            <div id="home-library"></div>
+          </section>
+          <section class="home-section" aria-labelledby="home-channels-title" hidden>
+            <div class="home-section-head"><h2 id="home-channels-title">Channels</h2><a href="#explore/~channels">Discover channels</a></div>
+            <div id="home-channels"></div>
+          </section>
+          <div class="home-discovery">
+            <section class="home-section" aria-labelledby="home-today-title" hidden>
+              <h2 id="home-today-title">New today</h2>
+              <div id="home-today"></div>
+            </section>
+            <section class="home-section" id="home-week-section" aria-labelledby="home-week-title" hidden>
+              <h2 id="home-week-title">Most played this week</h2>
+              <div id="home-week"></div>
+            </section>
+          </div>
+        </section>
+
+        <div class="library-page" id="page-library" hidden>
           <section class="library" aria-labelledby="library-title">
             <section id="shared-track" aria-labelledby="shared-label" hidden>
               <div><h2 id="shared-label">Shared track</h2><strong id="shared-title"></strong><p id="shared-details" role="status"></p></div>
@@ -85,7 +116,7 @@
             <ul id="list" aria-label="Tracks"></ul>
             <p id="st" role="status">Loading tracks…</p>
             <button type="button" class="btn" id="retry" hidden>Retry</button>
-            <a class="btn" id="library-explore" href="#explore" hidden>Explore channels</a>
+            <a class="btn" id="library-explore" href="#explore/~channels" hidden>Discover channels</a>
           </section>
 
           <section class="now-panel" aria-labelledby="now-title">
@@ -127,11 +158,11 @@
 
         <section class="subpage" id="page-explore" aria-labelledby="explore-title" hidden>
           <header class="page-head explore-head">
-            <a href="#explore" id="explore-back" hidden>← Explore</a>
-            <h1 id="explore-title" tabindex="-1">Explore</h1>
+            <a href="#explore/~channels" id="explore-back" hidden>← Discover channels</a>
+            <h1 id="explore-title" tabindex="-1">For You</h1>
           </header>
           <nav class="settings-tabs" id="explore-tabs" aria-label="Explore sections">
-            <a href="#explore" data-tab="feed">For you</a><a href="#explore/~channels" data-tab="channels">Channels</a>
+            <a href="#explore" data-tab="feed">For You</a><a href="#explore/~channels" data-tab="channels">Discover</a>
           </nav>
           <label class="search" id="explore-search" hidden><span data-ic="search"></span>
             <input id="explore-q" type="search" placeholder="Search channels" autocomplete="off" aria-label="Search all channels">
@@ -148,8 +179,8 @@
               <p id="profile-storage"></p>
             </div>
             <div class="profile-actions" id="profile-actions" hidden>
+              <button type="button" class="btn" id="profile-edit">Edit display name</button>
               <button type="button" class="btn" id="profile-channels">Your channels</button>
-              <a href="#settings" id="profile-security" class="btn">Security settings</a>
             </div>
           </header>
           <div class="account-content" id="profile-guest">
@@ -158,37 +189,37 @@
             <div id="account-content"></div>
           </div>
           <dl class="profile-totals">
-            <div><dt>This session</dt><dd id="session-time">0:00</dd></div>
-            <div><dt>Total listening time</dt><dd id="total-time">0:00</dd></div>
             <div><dt>Track plays</dt><dd id="total-tracks">0</dd></div>
             <div><dt>Listening streak</dt><dd id="listening-streak">0 days</dd></div>
+            <div><dt>Total listening time</dt><dd id="total-time">0:00</dd></div>
+            <div><dt>This session</dt><dd id="session-time">0:00</dd></div>
           </dl>
           <div class="profile-charts">
+            <section aria-labelledby="recent-title">
+              <h2 id="recent-title">Recently played</h2>
+              <ul class="collection-list" id="recent-tracks"></ul>
+            </section>
             <section aria-labelledby="week-title">
               <h2 id="week-title">Last 7 days</h2>
               <ol class="week-chart" id="week-chart"></ol>
             </section>
+          </div>
+          <div class="profile-charts profile-details">
             <section aria-labelledby="top-title">
               <h2 id="top-title">Most listened</h2>
               <p id="top-empty">Play a track to start building your history.</p>
               <ol class="top-tracks" id="top-tracks"></ol>
-            </section>
-          </div>
-          <div class="profile-charts profile-details">
-            <section aria-labelledby="recent-title">
-              <h2 id="recent-title">Recently played</h2>
-              <ul class="collection-list" id="recent-tracks"></ul>
             </section>
             <section aria-labelledby="insights-title">
               <h2 id="insights-title">Your rotation</h2>
               <dl class="profile-insights" id="profile-insights"></dl>
             </section>
           </div>
-          <section class="session-history" aria-labelledby="sessions-title">
-            <h2 id="sessions-title">Listening sessions</h2>
+          <details class="session-history">
+            <summary>Listening sessions</summary>
             <p id="sessions-empty">Your sessions will appear here after you play music.</p>
             <ul id="session-list"></ul>
-          </section>
+          </details>
           <div class="account-content" id="profile-controls" hidden></div>
         </section>
 
@@ -199,7 +230,7 @@
             <button type="button" aria-pressed="false" data-setting="playback">Playback</button>
             <button type="button" aria-pressed="false" data-setting="playlist">Playlist</button>
             <button type="button" aria-pressed="false" data-setting="storage">Storage</button>
-            <button type="button" aria-pressed="false" data-setting="security" hidden>Security</button>
+            <button type="button" aria-pressed="false" data-setting="account" hidden>Account</button>
           </nav>
           <div data-settings-panel="appearance">
           <section class="settings-section" aria-labelledby="theme-title">
@@ -299,7 +330,7 @@
             <p id="channel-hint">Choose which followed channels are included in your library.</p>
             <div id="channel-options" role="group" aria-labelledby="channels-title" aria-describedby="channel-hint"></div>
             <p id="channel-note" role="status"></p>
-            <a class="btn" href="#explore">Find channels in Explore</a>
+            <a class="btn" href="#explore/~channels">Discover channels</a>
           </section>
           <section class="settings-section" aria-labelledby="archive-title">
             <h2 id="archive-title">Featured channel downloads</h2>
@@ -307,10 +338,10 @@
             <p id="archive-empty" hidden>No featured channels have a ZIP ready yet.</p>
           </section>
           </div>
-          <section class="settings-section account-content" data-settings-panel="security" aria-labelledby="security-title" hidden>
-            <h2 id="security-title">Account security</h2>
-            <p id="security-status" role="status"></p>
-            <div id="security-content"></div>
+          <section class="settings-section account-content" data-settings-panel="account" aria-labelledby="account-settings-title" hidden>
+            <h2 id="account-settings-title">Account</h2>
+            <p id="account-settings-status" role="status"></p>
+            <div id="account-settings-content"></div>
           </section>
         </section>
 

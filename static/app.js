@@ -56,6 +56,9 @@ const resolveTheme = (n) => n === "system" ? (systemDark.matches ? "dark" : "lig
 /* ---------- icons ---------- */
 const IC = {
   note: ["M9 18V5l12-2v13M9 18a3 2 0 1 1-6 0 3 2 0 1 1 6 0m12-2a3 2 0 1 1-6 0 3 2 0 1 1 6 0"],
+  home: ["m3 10 9-7 9 7v10H3zM9 20v-6h6v6"],
+  spark: ["m12 2 2.5 7.5 7.5 2.5-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5z"],
+  forward: ["M4 12h15m-6-6 6 6-6 6"],
   library: ["M3 7h18v13H3zM5 4h14M9 12h6"],
   profile: ["M4 21a8 8 0 0 1 16 0M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0"],
   explore: ["M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Zm-6-4-2.5 5.5L8 16l2.5-5.5L16 8Z"],
@@ -587,6 +590,7 @@ function render() {
   $("#library-explore").hidden = enabled.size > 0 || Boolean(loadError) || lastTrackList === undefined;
   renderNext();
   updateNowFollow();
+  renderHome();
 }
 $("#list").onclick = (event) => {
   const action = event.target.closest("button");
@@ -2021,6 +2025,9 @@ function recordListening(a) {
   item.last_played = date.getTime();
   if (!playCounted) {
     item.plays++;
+    const utcDay = Math.floor(date.getTime() / 86400000);
+    const playsByDay = item.plays_by_day ??= {};
+    playsByDay[utcDay] = (playsByDay[utcDay] || 0) + 1;
     if (offlineWorker) {
       const [channel, id] = track.id.split(":");
       const duration = durationOf(track) || a.duration;
@@ -2187,15 +2194,46 @@ navSidebar.addEventListener("keydown", (event) => {
   closeNav();
   navToggle.focus();
 });
-matchMedia("(max-width: 700px), (pointer: coarse) and (max-height: 550px)")
-  .addEventListener("change", closeNav);
+const mobileNavigation = matchMedia("(max-width: 700px), (pointer: coarse) and (max-height: 550px)");
+mobileNavigation.addEventListener("change", closeNav);
+const destinations = ["home", "library", "explore", "explore/~channels"];
+const pageRoute = () => location.hash.slice(1) || (sharedKey ? "library" : "home");
+let swipeDirection = 0;
+const pageMain = $("main");
+let pageSwipe;
+pageMain.addEventListener("pointerdown", (event) => {
+  pageSwipe = null;
+  if (!mobileNavigation.matches || event.pointerType !== "touch" || !event.isPrimary
+      || navExpanded() || event.target.closest("input, select, textarea, [contenteditable]")
+      || event.clientX <= 22 || event.clientX >= innerWidth - 22) return;
+  const route = pageRoute();
+  const index = destinations.indexOf(route);
+  if (index >= 0) pageSwipe = { index, route, id: event.pointerId, x: event.clientX, y: event.clientY };
+});
+pageMain.addEventListener("pointercancel", () => { pageSwipe = null; });
+pageMain.addEventListener("pointerup", (event) => {
+  if (pageSwipe?.id !== event.pointerId) return;
+  const { index, route, x, y } = pageSwipe;
+  pageSwipe = null;
+  if (route !== pageRoute()) return;
+  const dx = event.clientX - x, dy = event.clientY - y;
+  if (Math.abs(dx) < 52 || Math.abs(dx) <= Math.abs(dy) * 1.35) return;
+  suppressSwipeClick = true;
+  const direction = dx < 0 ? 1 : -1;
+  const target = destinations[index + direction];
+  if (!target) return;
+  swipeDirection = direction;
+  location.hash = target;
+});
 
 function showPage(focus = false) {
-  const requested = location.hash.slice(1).split(/[/?]/, 1)[0];
+  const route = pageRoute();
+  const requested = route.split(/[/?]/, 1)[0];
   const page = requested === "account" ? "profile"
-    : ["settings", "profile", "explore", "admin"].includes(requested) ? requested : "library";
+    : ["library", "settings", "profile", "explore", "admin"].includes(requested) ? requested : "home";
+  const navRoute = page === "explore" && route.startsWith("explore/") ? "explore/~channels" : page;
   for (const link of $$(".navigation a")) {
-    if (link.hash === "#" + page) link.setAttribute("aria-current", "page");
+    if (link.hash === "#" + navRoute) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
   for (const section of $$("main > [id^=page-]")) {
@@ -2207,10 +2245,16 @@ function showPage(focus = false) {
     closeNav();
     window.scrollTo(0, 0);
     $(`#${page}-title`).focus({ preventScroll: true });
+    if (swipeDirection && !REDUCED) {
+      $(`#page-${page}`).animate({ translate: [`${swipeDirection * 24}px 0`, "0 0"] },
+        { duration: 180, easing: "ease-out" });
+    }
+    swipeDirection = 0;
   }
 }
 addEventListener("hashchange", () => showPage(true));
 $("#retry").onclick = () => load();
+$("#home-retry").onclick = () => load();
 
 function initChrome() {
   document.title = CFG.name;

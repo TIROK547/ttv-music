@@ -117,9 +117,9 @@ function updateProfileIdentity() {
   $("#profile-storage").textContent = account
     ? `Synced to your account${accountHistory.length === 200 ? " · latest 200 sessions" : ""}.`
     : "Your activity stays in this browser.";
-  const securityTab = $('[data-setting="security"]');
-  if (!account && securityTab.getAttribute("aria-pressed") === "true") selectSettings("appearance");
-  securityTab.hidden = !account;
+  const accountTab = $('[data-setting="account"]');
+  if (!account && accountTab.getAttribute("aria-pressed") === "true") selectSettings("appearance");
+  accountTab.hidden = !account;
 }
 
 let topPlays, topLoading = false;
@@ -145,6 +145,80 @@ function avatar(item, size = "") {
   return `<span class="avatar ${size}" aria-hidden="true"><b>${esc(initial)}</b>${photo ? `<img loading="lazy" src="${photo}" alt="" onerror="this.remove()">` : ""}</span>`;
 }
 
+let weeklyPlays, weeklyChecked = 0;
+async function refreshHomeWeek() {
+  if (!CFG.accounts || Date.now() - weeklyChecked < 300000) return;
+  weeklyChecked = Date.now();
+  try {
+    weeklyPlays = await communityApi("/top?period=week");
+  } catch {
+    weeklyPlays ??= null;
+  }
+  renderHome();
+}
+
+function homeTracks(items, empty, shelf = false) {
+  if (!items.length) return `<p class="home-empty">${empty}</p>`;
+  return `<ul class="home-tracks${shelf ? " home-shelf" : ""}">${items.map(({ track, plays }) => `<li>
+    <button class="home-track" type="button" data-home-play="${esc(track.id)}" aria-label="${esc(trackActionLabel(track))}">
+      ${thumbnail(track, true)}<span class="home-track-text"><strong dir="auto">${esc(track.title)}</strong>
+      <small dir="auto">${esc(plays === undefined ? track.artist || channelName(track.channel)
+        : `${plays.toLocaleString()} ${plays === 1 ? "play" : "plays"}`)}</small></span>${shelf ? "" : ic("play")}
+    </button></li>`).join("")}</ul>`;
+}
+
+function renderHome() {
+  if ($("#page-home").hidden) return;
+  const loaded = lastTrackList !== undefined;
+  setStatus("#home-status", loadError || (loaded ? "" : "Loading music…"), !!loadError);
+  $("#home-retry").hidden = !loadError;
+  for (const section of $$(".home-page .home-section")) section.hidden = !loaded;
+  $("#home-week-section").hidden = !loaded || !CFG.accounts;
+  if (!loaded) return;
+
+  const selected = new Set(activeChannels());
+  const library = T.filter((track) => selected.has(track.channel));
+  const items = (tracks) => tracks.map((track) => ({ track }));
+  $("#home-library").innerHTML = homeTracks(items(library.slice(0, 6)), "Follow a channel to build your library.");
+
+  const publicChannels = [...channelInfo.values()].filter((item) => item.visibility !== "private");
+  const previews = new Map(publicChannels.map((item) => [item.id, []]));
+  for (const track of T) {
+    const preview = previews.get(track.channel);
+    if (preview && preview.length < 3) preview.push(track);
+  }
+  const shown = publicChannels.sort((a, b) => (previews.get(b.id)[0]?.date || "").localeCompare(previews.get(a.id)[0]?.date || "")
+    || channelTitle(a).localeCompare(channelTitle(b))).slice(0, 4);
+  $("#home-channels").innerHTML = shown.length ? `<ul class="home-channels">${shown.map((item) => `<li>
+    <a class="home-channel" href="#explore/${item.id}">
+      <span class="home-channel-head">${avatar(item)}<strong dir="auto">${esc(channelTitle(item))}</strong>${ic("forward")}</span>
+      ${previews.get(item.id).length ? `<ul>${previews.get(item.id).map((track) => `<li>${thumbnail(track)}<span dir="auto">${esc(track.title)}</span></li>`).join("")}</ul>`
+        : '<p class="home-empty">No tracks yet.</p>'}
+    </a></li>`).join("")}</ul>` : '<p class="home-empty">No public channels yet.</p>';
+
+  const today = dayKey(new Date());
+  const fresh = T.filter((track) => previews.has(track.channel) && dayKey(new Date(track.date)) === today);
+  $("#home-today").innerHTML = homeTracks(items(fresh.slice(0, 4)), "No new public tracks today.", true);
+  if (CFG.accounts) {
+    const popular = (weeklyPlays || []).flatMap(({ key, plays }) => {
+      const track = byId(key);
+      return track && previews.has(track.channel) ? [{ track, plays }] : [];
+    }).slice(0, 4);
+    $("#home-week").innerHTML = homeTracks(popular, weeklyPlays === undefined ? "Loading weekly plays…"
+      : weeklyPlays === null ? "Weekly plays are unavailable right now." : "No public plays recorded this week.", true);
+  }
+}
+
+$("#page-home").onclick = ({ target }) => {
+  const button = target.closest("[data-home-play]");
+  if (!button) return;
+  const id = button.dataset.homePlay;
+  if (isActiveTrack(id)) return openFullPlayer(button);
+  playlistChannel = null;
+  playlistTracks = [...button.closest(".home-tracks").querySelectorAll("[data-home-play]")].map((item) => item.dataset.homePlay);
+  play(id);
+};
+
 function followButton({ id }) {
   const on = follows.has(id);
   return `<button class="follow-btn" type="button" data-follow="${id}" aria-pressed="${on}" aria-label="${on ? "Unfollow" : "Follow"} @${id}">${on ? "Following" : "Follow"}</button>`;
@@ -153,6 +227,8 @@ function followButton({ id }) {
 function feedTracks(publicIds) {
   const plays = new Map((topPlays || []).map(({ key, plays: count }, index) => [key, [index, count]]));
   const ranked = T.filter((track) => publicIds.has(track.channel)).sort((a, b) => {
+    const familiar = Number(follows.has(b.channel)) - Number(follows.has(a.channel));
+    if (familiar) return familiar;
     const left = plays.get(a.id), right = plays.get(b.id);
     if (left && right) return left[0] - right[0];
     return left ? -1 : right ? 1 : b.date.localeCompare(a.date);
@@ -201,7 +277,7 @@ function renderExplore() {
   $("#explore-search").hidden = tab !== "channels";
   for (const link of $$("#explore-tabs a")) link.toggleAttribute("aria-current", link.dataset.tab === tab);
   for (const link of $$("#explore-tabs a[aria-current]")) link.setAttribute("aria-current", "true");
-  $("#explore-title").textContent = channel ? channelTitle(channel) : "Explore";
+  $("#explore-title").textContent = channel ? channelTitle(channel) : sub || tab === "channels" ? "Discover channels" : "For You";
   if (CFG.accounts && topPlays === undefined) void loadTop();
 
   if (sub) {
@@ -383,12 +459,16 @@ $("#page-settings").addEventListener("click", ({ target }) => {
   if (tab) selectSettings(tab.dataset.setting);
 });
 $(".channel-rail > a").onclick = () => selectSettings("playlist");
-$("#profile-security").onclick = () => selectSettings("security");
 $("#profile-channels").onclick = () => $("#channel-request").focus();
+$("#profile-edit").onclick = () => {
+  const editor = $("#profile-editor");
+  editor.open = true;
+  editor.querySelector("input").focus();
+};
 
 const passwordField = (label, name = "password", autocomplete = "current-password") =>
   `<label>${label}<input type="password" name="${name}" autocomplete="${autocomplete}" required minlength="8" maxlength="128"></label>`;
-const usernameField = `<label>Username<input name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_]+" autocapitalize="none" spellcheck="false"></label>`;
+const usernameField = (value = "") => `<label>Username<input name="username" value="${esc(value)}" autocomplete="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_]+" autocapitalize="none" spellcheck="false"></label>`;
 const submit = (text) => `<button class="btn primary" type="submit">${text}</button>`;
 const accountParams = () => new URLSearchParams(location.hash.match(/^#account\?(.*)$/)?.[1]);
 
@@ -425,7 +505,7 @@ function renderAccount() {
     content.innerHTML = `<div class="settings-tabs" aria-label="Account options">${modes.filter(([mode]) => mode !== "forgot" || CFG.recovery)
       .map(([mode, label]) => `<button type="button" data-account-mode="${mode}" aria-pressed="${action === mode}">${label}</button>`).join("")}</div>
       <form class="fields" data-account-action="${action}">
-        ${usernameField}
+        ${usernameField()}
         ${action === "signup" ? "<small>Use 3–32 letters, numbers, or underscores. Email is optional and can be added later.</small>" : ""}
         ${action === "forgot" ? "" : passwordField("Password", "password", action === "signup" ? "new-password" : "current-password")}
         ${submit(action === "forgot" ? "Send reset link" : modes.find(([mode]) => mode === action)[1])}
@@ -434,14 +514,13 @@ function renderAccount() {
   }
   content.replaceChildren();
   controls.innerHTML = `
-    <section class="settings-section"><h2>Profile details</h2>
+    <section class="settings-section">
       <p id="profile-edit-status" role="status"></p>
-      <details><summary>Edit display name</summary>
+      <details id="profile-editor"><summary>Display name</summary>
         <form class="fields" data-account-action="profile">
           <label>Display name<input name="display_name" value="${esc(account.display_name)}" maxlength="60" autocomplete="nickname"></label>${submit("Save display name")}
         </form>
       </details>
-      <button class="btn" type="button" data-logout>Sign out</button>
     </section>
     <section class="settings-section"><h2>Your channels</h2>
       <p>Paste a public Telegram username or an invite link. Invite-only playlists are visible only to your account.</p>
@@ -459,13 +538,18 @@ function renderAccount() {
     </section>`;
 }
 
-function renderSecurity() {
-  const content = $("#security-content");
+function renderAccountSettings() {
+  const content = $("#account-settings-content");
   if (!account) {
     content.replaceChildren();
     return;
   }
   content.innerHTML = `
+      <p>Signed in as <strong>@${esc(account.username)}</strong></p>
+      <details><summary>Change username</summary>
+        <form class="fields" data-account-action="username">${usernameField(account.username)}
+          ${passwordField("Current password")}${submit("Save username")}</form>
+      </details>
       <details><summary>Change password</summary>
         <form class="fields" data-account-action="password">${passwordField("Current password")}
           ${passwordField("New password", "new_password", "new-password")}${submit("Save password")}</form>
@@ -481,7 +565,8 @@ function renderSecurity() {
       <details><summary>Delete account</summary>
         <p>This deletes your account, listening history, favorites, and all channels you own from TTV Music.</p>
         <form class="fields" data-account-action="delete">${passwordField("Current password")}${submit("Permanently delete my account")}</form>
-      </details>`;
+      </details>
+      <button class="btn" type="button" data-logout>Sign out</button>`;
 }
 
 function parseChannel(input, allowInvite = false) {
@@ -504,8 +589,8 @@ async function submitAccount(event) {
   const { currentTarget } = event;
   const form = event.target;
   const action = form.dataset.accountAction;
-  const inSecurity = currentTarget.id === "security-content";
-  const status = inSecurity ? "#security-status" : action === "profile" ? "#profile-edit-status"
+  const inSettings = currentTarget.id === "account-settings-content";
+  const status = inSettings ? "#account-settings-status" : action === "profile" ? "#profile-edit-status"
     : action === "request" ? "#channel-request-status" : "#account-status";
   const fields = Object.fromEntries(new FormData(form));
   const button = event.submitter || form.querySelector("[type=submit]");
@@ -530,6 +615,10 @@ async function submitAccount(event) {
     } else if (action === "profile") {
       await communityApi("/account/profile", "PATCH", fields);
       message = "Display name saved.";
+    } else if (action === "username") {
+      await communityApi("/account/username", "PUT", fields);
+      LS.set("account_changed", Date.now());
+      message = "Username changed.";
     } else if (action === "email") {
       const remove = button.value === "remove";
       if (!remove && !fields.email) throw new Error("Enter a recovery email address.");
@@ -557,12 +646,12 @@ async function submitAccount(event) {
     if (action !== "forgot") await updateCommunity();
     if (action === "delete") {
       selectSettings("appearance");
-      $("#security-status").textContent = "";
+      $("#account-settings-status").textContent = "";
       renderAccount();
       location.hash = "#profile";
       setStatus("#account-status", message);
-    } else if (inSecurity) {
-      renderSecurity();
+    } else if (inSettings) {
+      renderAccountSettings();
       const saved = currentTarget.querySelector(`[data-account-action="${action}"]`);
       const details = saved?.closest("details");
       if (details) {
@@ -592,7 +681,7 @@ async function submitAccount(event) {
   }
 }
 
-for (const id of ["account-content", "profile-controls", "security-content"]) $(`#${id}`).onsubmit = submitAccount;
+for (const id of ["account-content", "profile-controls", "account-settings-content"]) $(`#${id}`).onsubmit = submitAccount;
 $("#profile-controls").oninput = ({ target }) => {
   if (target.id === "channel-request" && target.hasAttribute("aria-invalid")) {
     target.removeAttribute("aria-invalid");
@@ -612,31 +701,44 @@ async function handleAccountClick({ target }) {
     return;
   }
   if (removeChannel && !confirm(`Permanently remove ${channelTitle(ownedChannels.find((item) => item.id === removeChannel) ?? { id: removeChannel })} from TTV Music?`)) return;
-  const status = button.hasAttribute("data-logout") ? "#account-status" : "#channel-request-status";
+  const status = "#channel-request-status";
   button.disabled = true;
   try {
-    if (button.hasAttribute("data-logout")) {
-      await stopListening(au);
-      await communityApi("/account/logout", "POST");
-      LS.set("account_changed", Date.now());
-      accountMode = "login";
-    } else if (channelVisibility) {
+    if (channelVisibility) {
       await communityApi(`/channels/${channel}`, "PATCH", { visibility: channelVisibility });
     } else if (removeChannel) {
       await communityApi(`/channels/${removeChannel}`, "DELETE");
     }
     await updateCommunity();
     renderAccount();
-    if ($(status)) setStatus(status, removeChannel ? "Channel removed." : channelVisibility ? `Channel is now ${channelVisibility}.` : "Signed out.");
+    if ($(status)) setStatus(status, removeChannel ? "Channel removed." : `Channel is now ${channelVisibility}.`);
   } catch (error) {
-    const errorStatus = button.hasAttribute("data-logout") && account ? "#profile-edit-status" : status;
-    if ($(errorStatus)) setStatus(errorStatus, error.message, true);
+    if ($(status)) setStatus(status, error.message, true);
   } finally {
     button.disabled = false;
   }
 }
 
 $("#account-content").onclick = $("#profile-controls").onclick = handleAccountClick;
+$("#account-settings-content").onclick = async ({ target }) => {
+  const button = target.closest("[data-logout]");
+  if (!button) return;
+  button.disabled = true;
+  try {
+    await stopListening(au);
+    await communityApi("/account/logout", "POST");
+    LS.set("account_changed", Date.now());
+    accountMode = "login";
+    await updateCommunity();
+    renderAccountSettings();
+    if (!$("#page-settings").hidden) $('[data-setting="appearance"]').focus();
+    toast("Signed out.");
+  } catch (error) {
+    setStatus("#account-settings-status", error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+};
 
 function adminChannelForm(channel, users) {
   const { id = "", title = "", status = "approved", tier = "normal", visibility = "public", owner_id: owner = null,
@@ -727,8 +829,12 @@ $("#page-admin").onclick = async ({ target }) => {
 };
 
 function renderCommunityPage(page) {
+  if (page === "home") {
+    renderHome();
+    void refreshHomeWeek();
+  }
   if (page === "explore") renderExplore();
-  if (page === "settings") renderSecurity();
+  if (page === "settings") renderAccountSettings();
   if (page === "admin") void renderAdmin();
   if (page === "profile") {
     renderAccount();
@@ -754,7 +860,7 @@ async function startCommunity() {
     }
     accountLoaded = true;
     if (!$("#page-profile").hidden) renderAccount();
-    if (!$("#page-settings").hidden) renderSecurity();
+    if (!$("#page-settings").hidden) renderAccountSettings();
     if (!$("#page-admin").hidden) void renderAdmin();
   }
   await load();
@@ -771,4 +877,10 @@ addEventListener("storage", async ({ key }) => {
     toast(error.message);
   }
 });
-setInterval(() => load(true), 300000);
+setInterval(() => {
+  void load(true);
+  if (!$("#page-home").hidden) {
+    renderHome();
+    void refreshHomeWeek();
+  }
+}, 300000);

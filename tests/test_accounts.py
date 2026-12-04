@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import re
+import time
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
@@ -79,6 +80,52 @@ class AccountsTest(unittest.TestCase):
         result = self.client.request(method, path, json=body, headers=headers, follow_redirects=False)
         self.assertEqual(result.status_code, status, result.text[:500])
         return result
+
+    def test_change_username_keeps_account_and_requires_current_password(self):
+        owner, owner_token = self.sign_up("owner")
+        self.sign_up("fan")
+        self.as_user(owner_token)
+        path = "/api/account/username"
+        renamed = self.prefix + "_renamed"
+        self.request("PUT", path, 401, {"username": renamed, "password": "wrong-password"})
+        self.request("PUT", path, 409, {"username": self.prefix + "fan", "password": PASSWORD})
+        self.request("PUT", path, 200, {"username": renamed.upper(), "password": PASSWORD})
+        self.addCleanup(self.db.execute, "delete from music.users where id = %s", (owner,))
+        user = self.request("GET", "/api/account", 200).json()["user"]
+        self.assertEqual((user["username"], user["id"]), (renamed, owner))
+        self.as_user()
+        self.request("POST", "/api/account/login", 401, {"username": self.prefix + "owner", "password": PASSWORD})
+        self.request("POST", "/api/account/login", 200, {"username": renamed, "password": PASSWORD})
+
+    def test_weekly_top_excludes_old_plays_and_private_channels(self):
+        owner, owner_token = self.sign_up("owner")
+        other = self.channel + "_private"
+        self.db.execute("insert into music.channels (id, owner_id, status, visibility) values (%s, %s, 'approved', 'public'), (%s, %s, 'approved', 'private')",
+                        (self.channel, owner, other, owner))
+        self.addCleanup(self.db.execute, "delete from music.channels where id = %s", (other,))
+        self.as_user(owner_token)
+        listener = {**HEADERS, "X-TTV-Listener": owner}
+        now = int(time.time() * 1000)
+        day = now // 86400000
+        ago = now - 8 * 86400000
+        key = self.channel + ":10"
+        private_key = other + ":10"
+
+        def save(session, started, tracks):
+            self.request("PUT", f"/api/listening/{session}", 200, {
+                "started": started, "seconds": 1, "days": {},
+                "tracks": {track: {"title": "Test", "artist": "", "seconds": 1, **data} for track, data in tracks.items()},
+            }, listener)
+
+        save("legacy_recent", now, {key: {"plays": 2}, private_key: {"plays": 10}})
+        save("legacy_old", ago, {key: {"plays": 4, "last_played": ago}})
+        save("crossed_boundary", ago, {key: {"plays": 5, "last_played": now, "plays_by_day": {str(day - 8): 3, str(day): 2}}})
+        self.as_user()
+        weekly = {item["key"]: item["plays"] for item in self.request("GET", "/api/top?period=week", 200).json()}
+        all_time = {item["key"]: item["plays"] for item in self.request("GET", "/api/top", 200).json()}
+        self.assertEqual(weekly[key], 4)
+        self.assertEqual(all_time[key], 11)
+        self.assertNotIn(private_key, weekly)
 
     def test_signed_legacy_bridge_only_serves_public_channels(self):
         self.legacy_only = True
