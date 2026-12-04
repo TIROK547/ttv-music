@@ -50,6 +50,8 @@ class AccountsTest(unittest.TestCase):
             return httpx.Response(200, json={"id": "test-email"})
         if f"/{self.channel}/" in request.url.path and request.url.path.endswith("/index.json"):
             self.assertIn("X-Amz-Signature", request.url.params)
+            if getattr(self, "legacy_only", False) and not request.url.path.endswith(f"/{self.channel}/index.json"):
+                return httpx.Response(404)
             base = str(request.url.copy_with(query=None)).removesuffix("index.json")
             return httpx.Response(200, json={
                 "channel": self.channel, "channel_title": "Fixture playlist", "archive_url": base + "archives/music.zip",
@@ -75,6 +77,25 @@ class AccountsTest(unittest.TestCase):
         result = self.client.request(method, path, json=body, headers=headers, follow_redirects=False)
         self.assertEqual(result.status_code, status, result.text[:500])
         return result
+
+    def test_signed_legacy_bridge_only_serves_public_channels(self):
+        self.legacy_only = True
+        self.enterContext(patch.object(app, "LEGACY_BRIDGE_CHANNELS", {self.channel}))
+        owner, owner_token = self.sign_up("owner")
+        self.db.execute(
+            "insert into music.channels (id, owner_id, status) values (%s, %s, 'approved')",
+            (self.channel, owner),
+        )
+        self.as_user()
+        self.assertEqual(len(self.request("GET", "/api/catalog", 200).json()["tracks"]), 1)
+        route = f"/api/media/stream/10?channel={self.channel}"
+        redirect = self.request("GET", route, 307)
+        self.assertIn(f"/{self.channel}/tracks/a.mp3?", redirect.headers["location"])
+        self.assertIn("X-Amz-Signature", redirect.headers["location"])
+        self.db.execute("update music.channels set visibility = 'private' where id = %s", (self.channel,))
+        self.request("GET", route, 404)
+        self.as_user(owner_token)
+        self.request("GET", route, 503)
 
     def test_privacy_tracking_recovery_and_deletion(self):
         owner, owner_token = self.sign_up("owner")

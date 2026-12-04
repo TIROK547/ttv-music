@@ -35,6 +35,9 @@ CHANNELS = tuple(dict.fromkeys(
     for part in os.getenv("CHANNELS", "").split(",") if part.strip()
 ))
 FEATURED_CHANNELS = {part.strip().lstrip("@").lower() for part in os.getenv("FEATURED_CHANNELS", "").split(",") if part.strip()}
+LEGACY_BRIDGE_CHANNELS = frozenset(
+    channel.strip().lower() for channel in os.getenv("TTV_LEGACY_BRIDGE", "").split(",") if channel.strip()
+)
 if any(not re.fullmatch(r"[a-z0-9_]+", channel) for channel in CHANNELS):
     raise ValueError("CHANNELS must contain Telegram channel usernames")
 
@@ -230,13 +233,23 @@ VISIBLE_CHANNELS = """
 account_connection = asynccontextmanager(database)
 
 
-def managed_cache(request, row):
-    channel = row["id"]
-    key = channel_prefix(channel, row["generation"]) + "/index.json"
+def managed_cache(request, channel, prefix):
+    key = f"{prefix}/index.json"
     caches = request.app.state.libraries
-    if channel not in caches or caches[channel].url != key:
-        caches[channel] = LibraryCache(request.app.state.http, key, channel, request.app.state.media)
-    return caches[channel]
+    slot = (channel, prefix == f"ttv-music/{channel}")
+    if slot not in caches or caches[slot].url != key:
+        caches[slot] = LibraryCache(request.app.state.http, key, channel, request.app.state.media)
+    return caches[slot]
+
+
+async def managed_library(request, row):
+    channel = row["id"]
+    prefix = channel_prefix(channel, row["generation"])
+    library = await managed_cache(request, channel, prefix).get()
+    if library is None and row["visibility"] == "public" and channel in LEGACY_BRIDGE_CHANNELS:
+        prefix = f"ttv-music/{channel}"
+        library = await managed_cache(request, channel, prefix).get()
+    return library, prefix
 
 
 async def get_library(request: Request, channel: str | None) -> Library:
@@ -248,7 +261,7 @@ async def get_library(request: Request, channel: str | None) -> Library:
         if not channel_row:
             raise HTTPException(404, "unknown channel")
         request.state.channel = channel_row
-        library = await managed_cache(request, channel_row).get()
+        library, request.state.media_prefix = await managed_library(request, channel_row)
         if library is None:
             raise unavailable()
         return library
@@ -337,18 +350,21 @@ def tracks_from(libraries):
 
 
 async def load_catalog(request, catalog, response):
-    results = await asyncio.gather(*(managed_cache(request, row).get() for row in catalog))
+    results = await asyncio.gather(*(managed_library(request, row) for row in catalog))
     missing = []
-    for row, library in zip(catalog, results):
+    libraries = []
+    for row, (library, _) in zip(catalog, results):
         row.pop("generation")
         row["title"] = row["title"] or (library.channel_title if library else "")
         row["archive"] = bool(library and library.archive_url and row["tier"] == "featured")
         row["avatar"] = hashlib.sha256(str(library.photo_url).encode()).hexdigest()[:8] if library and library.photo_url else ""
         if library is None:
             missing.append(row["id"])
+        else:
+            libraries.append(library)
     if missing:
         response.headers["X-Unavailable-Channels"] = ",".join(missing)
-    return [library for library in results if library is not None]
+    return libraries
 
 
 @app.get("/api/catalog")
@@ -366,10 +382,14 @@ async def list_catalog(request: Request, response: Response):
 def media_redirect(request: Request, url: AnyHttpUrl, *, download: bool = False) -> RedirectResponse:
     destination = str(url)
     if DATABASE_URL:
-        row = request.state.channel
         storage = request.app.state.media
+        prefix = request.state.media_prefix
         try:
-            key = storage.key(url, channel_prefix(row["id"], row["generation"]))
+            key = storage.key(url, prefix)
+            if prefix == f"ttv-music/{request.state.channel['id']}":
+                folder = key.removeprefix(prefix + "/").partition("/")[0]
+                if folder not in {"tracks", "avatar", "archives"}:
+                    raise ValueError("Invalid legacy media folder")
         except ValueError as error:
             raise unavailable() from error
         destination = storage.signed(key, request.method)
