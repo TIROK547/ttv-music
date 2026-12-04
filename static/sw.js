@@ -31,8 +31,8 @@ self.addEventListener("fetch", (event) => {
   const request = event.request;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  if (/^\/api\/stream\/\d+$/.test(url.pathname) && ["GET", "HEAD"].includes(request.method)) {
-    event.respondWith(serveAudio(request));
+  if (/^\/api\/(media\/)?stream\/\d+$/.test(url.pathname) && ["GET", "HEAD"].includes(request.method)) {
+    event.respondWith(serveAudio(request, url.pathname.startsWith("/api/media/")));
   } else if (request.method === "GET") {
     if (request.mode === "navigate" && url.pathname === "/") {
       event.respondWith(navigate(request));
@@ -110,13 +110,26 @@ function openAudioDB() {
   return database;
 }
 
-async function serveAudio(request) {
-  let audio;
+async function serveAudio(request, managed) {
+  let audio, db;
   try {
-    const db = await openAudioDB();
+    db = await openAudioDB();
     audio = await readEntry(db, "audio", request.url);
   } catch {}
   if (!audio) return fetch(request);
+  if (managed) {
+    // Permissions can change, so confirm access before using a saved copy. Offline, the copy is used.
+    try {
+      const check = await fetch(request.url, { method: "HEAD", redirect: "manual", signal: AbortSignal.timeout?.(4000) });
+      if (check.type !== "opaqueredirect" && !check.ok) {
+        await trackWrite(db, ["audio", "tracks"], (tx) => {
+          tx.objectStore("audio").delete(request.url);
+          tx.objectStore("tracks").delete(request.url);
+        }).catch(() => {});
+        return fetch(request);
+      }
+    } catch {}
+  }
   return audioResponse(audio, request);
 }
 
@@ -290,10 +303,11 @@ self.addEventListener("message", (event) => {
     return;
   }
   if (event.data?.type !== "track-played") return;
-  const { id, channel, duration } = event.data;
+  const { id, channel, duration, managed } = event.data;
   if (!/^\d+$/.test(id) || !/^[a-z0-9_]+$/i.test(channel)) return;
   const params = new URLSearchParams({ channel });
-  const audio = new URL(`/api/stream/${id}?${params}`, self.location.origin);
+  const audio = new URL(`/api/${managed ? "media/" : ""}stream/${id}?${params}`, self.location.origin);
+  if (managed) return event.waitUntil(recordPlay(audio.href).catch(() => {}));
   if (duration > 0 && duration <= 86400) params.set("duration", duration);
   const lyrics = new URL(`/api/lyrics/${id}?${params}`, self.location.origin);
   event.waitUntil(Promise.allSettled([recordPlay(audio.href), loadLyrics(lyrics)]));

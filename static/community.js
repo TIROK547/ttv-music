@@ -55,6 +55,7 @@ function saveGuestFollows() {
 function applyAccount(data) {
   const changed = data.user?.id !== account?.id;
   if (changed) {
+    if (account) navigator.serviceWorker?.controller?.postMessage({ type: "clear-cache" });
     clearPlayer();
     T = [];
     lastTrackList = undefined;
@@ -592,7 +593,7 @@ function renderCommunityPage(page) {
 async function startCommunity() {
   $("#settings-account").hidden = !CFG.accounts;
   if (CFG.accounts) {
-    $("#cache-limit").closest(".playback-setting").hidden = true;
+    $("#cache-hint").textContent = "Audio is saved as you listen, and access is checked each time you play it. Lowering the limit removes the least-played audio first. Browser storage limits still apply.";
   }
   applyGuestFollows();
   updateProfileIdentity();

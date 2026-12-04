@@ -1977,10 +1977,10 @@ function recordListening(a) {
   item.last_played = date.getTime();
   if (!playCounted) {
     item.plays++;
-    if (offlineWorker && !CFG.accounts) {
+    if (offlineWorker) {
       const [channel, id] = track.id.split(":");
       const duration = durationOf(track) || a.duration;
-      offlineWorker.then((worker) => worker?.postMessage({ type: "track-played", channel, id, duration }))
+      offlineWorker.then((worker) => worker?.postMessage({ type: "track-played", channel, id, duration, managed: CFG.accounts }))
         .catch(() => {});
     }
   }
