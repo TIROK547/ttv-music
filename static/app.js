@@ -1136,7 +1136,7 @@ function openFullPlayer(opener) {
 }
 
 function minimizeFullPlayer(event) {
-  event.preventDefault();
+  event?.preventDefault();
   if (playerClosing) return;
   if (playerMotionPreference.matches) {
     fullPlayer.close();
@@ -1180,6 +1180,46 @@ $("#ttl").onclick = () => openFullPlayer($("#art-expand"));
 playerDock.onclick = (event) => {
   if (!event.target.closest("button, a, input")) openFullPlayer(dockExpand);
 };
+
+let playerSwipe, suppressSwipeClick = false;
+document.addEventListener("pointerdown", (event) => {
+  playerSwipe = null;
+  suppressSwipeClick = false;
+  if (event.pointerType !== "touch" || !event.isPrimary || playerClosing) return;
+  const { target } = event;
+  const control = target.closest("button, a, input, select");
+  if (control && control !== dockExpand) return;
+  const surface = target.closest("body > #deck .dock-track, #full-player .player-bar, #full-player .stage");
+  if (!surface) return;
+  playerSwipe = {
+    x: event.clientX, y: event.clientY, id: event.pointerId,
+    full: fullPlayer.open, canSkip: !surface.classList.contains("player-bar"),
+  };
+}, true);
+document.addEventListener("pointercancel", (event) => {
+  if (playerSwipe?.id === event.pointerId) playerSwipe = null;
+});
+document.addEventListener("pointerup", (event) => {
+  if (playerSwipe?.id !== event.pointerId) return;
+  const { x, y, full, canSkip } = playerSwipe;
+  playerSwipe = null;
+  if (full !== fullPlayer.open || playerClosing) return;
+  const dx = event.clientX - x, dy = event.clientY - y;
+  const horizontal = Math.abs(dx), vertical = Math.abs(dy);
+  suppressSwipeClick = Math.max(horizontal, vertical) > 12;
+  if (vertical >= 48 && vertical > horizontal * 1.25) {
+    if (full && dy > 0) minimizeFullPlayer();
+    if (!full && dy < 0) openFullPlayer(dockExpand);
+  } else if (canSkip && currentTrack && horizontal >= 48 && horizontal > vertical * 1.25) {
+    step(dx < 0 ? 1 : -1);
+  }
+}, true);
+document.addEventListener("click", (event) => {
+  if (!suppressSwipeClick || event.detail === 0) return;
+  suppressSwipeClick = false;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}, true);
 
 /* ---------- help + keys ---------- */
 function help(on) {
@@ -2125,7 +2165,8 @@ function renderProfile() {
 
 function showPage(focus = false) {
   const requested = location.hash.slice(1).split(/[/?]/, 1)[0];
-  const page = ["settings", "profile", "explore", "account", "admin"].includes(requested) ? requested : "library";
+  const page = requested === "account" ? "profile"
+    : ["settings", "profile", "explore", "admin"].includes(requested) ? requested : "library";
   for (const link of $$(".navigation a")) {
     if (link.hash === "#" + page) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");

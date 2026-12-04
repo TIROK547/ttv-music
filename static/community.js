@@ -117,7 +117,9 @@ function updateProfileIdentity() {
   $("#profile-storage").textContent = account
     ? `Synced to your account${accountHistory.length === 200 ? " · latest 200 sessions" : ""}.`
     : "Your activity stays in this browser.";
-  $("#profile-account").hidden = !account;
+  const securityTab = $('[data-setting="security"]');
+  if (!account && securityTab.getAttribute("aria-pressed") === "true") selectSettings("appearance");
+  securityTab.hidden = !account;
 }
 
 let topPlays, topLoading = false;
@@ -381,23 +383,30 @@ $("#page-settings").addEventListener("click", ({ target }) => {
   if (tab) selectSettings(tab.dataset.setting);
 });
 $(".channel-rail > a").onclick = () => selectSettings("playlist");
+$("#profile-security").onclick = () => selectSettings("security");
+$("#profile-channels").onclick = () => $("#channel-request").focus();
 
 const passwordField = (label, name = "password", autocomplete = "current-password") =>
   `<label>${label}<input type="password" name="${name}" autocomplete="${autocomplete}" required minlength="8" maxlength="128"></label>`;
 const usernameField = `<label>Username<input name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_]+" autocapitalize="none" spellcheck="false"></label>`;
 const submit = (text) => `<button class="btn primary" type="submit">${text}</button>`;
-const accountParams = () => new URLSearchParams(location.hash.split("?", 2)[1]);
+const accountParams = () => new URLSearchParams(location.hash.match(/^#account\?(.*)$/)?.[1]);
 
 function renderAccount() {
   const content = $("#account-content");
   const intro = $("#account-intro");
+  const controls = $("#profile-controls");
   const params = accountParams();
+  const recovery = params.has("verify") || params.has("reset");
+  $("#profile-actions").hidden = !account || recovery;
+  $("#profile-guest").hidden = !CFG.accounts || (!!account && !recovery);
+  controls.hidden = !account || recovery;
+  if (controls.hidden) controls.replaceChildren();
   if (!CFG.accounts) {
-    intro.textContent = "This site is running in guest mode.";
     content.replaceChildren();
     return;
   }
-  if (params.has("verify") || params.has("reset")) {
+  if (recovery) {
     const verify = params.has("verify");
     intro.textContent = verify ? "Confirm this email address for password recovery." : "Set a new password for your account.";
     content.innerHTML = `<form class="fields" data-account-action="${verify ? "verify" : "reset"}">
@@ -423,18 +432,23 @@ function renderAccount() {
       </form>`;
     return;
   }
-  intro.textContent = `Signed in as @${account.username}.`;
-  content.innerHTML = `
-    <section class="settings-section"><h2>Profile</h2>
-      <form class="fields" data-account-action="profile">
-        <label>Display name<input name="display_name" value="${esc(account.display_name)}" maxlength="60" autocomplete="nickname"></label>${submit("Save display name")}
-      </form>
+  content.replaceChildren();
+  controls.innerHTML = `
+    <section class="settings-section"><h2>Profile details</h2>
+      <p id="profile-edit-status" role="status"></p>
+      <details><summary>Edit display name</summary>
+        <form class="fields" data-account-action="profile">
+          <label>Display name<input name="display_name" value="${esc(account.display_name)}" maxlength="60" autocomplete="nickname"></label>${submit("Save display name")}
+        </form>
+      </details>
+      <button class="btn" type="button" data-logout>Sign out</button>
     </section>
     <section class="settings-section"><h2>Your channels</h2>
-      <p>Request a public Telegram channel. After approval you can make its playlist private on TTV Music.</p>
+      <p>Use your channel’s public @username or t.me link. After approval you can make its playlist private on TTV Music.</p>
       <form class="fields" data-account-action="request">
-        <label>Telegram username or link<input name="channel" placeholder="@channel or https://t.me/channel" maxlength="130" required></label>${submit("Request channel")}
+        <label>Public Telegram username or link<input id="channel-request" name="channel" placeholder="@channel or t.me/channel" maxlength="130" required autocapitalize="none" spellcheck="false" aria-describedby="channel-request-status"></label>${submit("Request channel")}
       </form>
+      <p id="channel-request-status" role="status"></p>
       <ul class="collection-list">${ownedChannels.map((item) => `<li><div class="collection-main"><span>
         ${item.status === "approved" ? `<a href="#explore/${item.id}"><strong dir="auto">${esc(item.title || "@" + item.id)}</strong></a>` : `<strong>@${item.id}</strong>`}
         <small>${item.status === "pending" ? "Awaiting review" : item.status === "rejected" ? "Request declined" : `${item.visibility === "private" ? "Private" : "Public"} · ${item.tier === "featured" ? "Featured" : "Normal"}`}</small></span></div>
@@ -442,8 +456,16 @@ function renderAccount() {
           ${item.status === "approved" ? `<button type="button" class="btn" data-channel-visibility="${item.visibility === "private" ? "public" : "private"}" data-channel="${item.id}">Make ${item.visibility === "private" ? "public" : "private"}</button>` : ""}
           <button type="button" class="btn" data-remove-channel="${item.id}">Remove</button>
         </div></li>`).join("")}</ul>
-    </section>
-    <section class="settings-section"><h2>Security</h2>
+    </section>`;
+}
+
+function renderSecurity() {
+  const content = $("#security-content");
+  if (!account) {
+    content.replaceChildren();
+    return;
+  }
+  content.innerHTML = `
       <details><summary>Change password</summary>
         <form class="fields" data-account-action="password">${passwordField("Current password")}
           ${passwordField("New password", "new_password", "new-password")}${submit("Save password")}</form>
@@ -456,19 +478,18 @@ function renderAccount() {
           <div class="collection-actions">${CFG.recovery ? '<button class="btn primary" type="submit" value="verify">Send verification link</button>' : ""}
           ${account.email ? '<button class="btn" type="submit" value="remove">Remove email</button>' : ""}</div>
         </form></details>` : ""}
-      <button class="btn" type="button" data-logout>Sign out</button>
-    </section>
-    <section class="settings-section"><h2>Delete account</h2>
-      <details><summary>Delete this account permanently</summary>
+      <details><summary>Delete account</summary>
         <p>This deletes your account, listening history, favorites, and all channels you own from TTV Music.</p>
         <form class="fields" data-account-action="delete">${passwordField("Current password")}${submit("Permanently delete my account")}</form>
-      </details>
-    </section>`;
+      </details>`;
 }
 
 function parseChannel(input) {
-  const id = input.trim().replace(/^https?:\/\/(?:www\.)?t\.me\//i, "").replace(/^@|\/$/g, "").toLowerCase();
-  if (!/^[a-z0-9_]{1,64}$/.test(id)) throw new Error("Enter a public Telegram username or channel link.");
+  const id = input.trim().replace(/^(?:https?:\/\/)?(?:www\.)?t\.me\//i, "").replace(/^@|\/$/g, "").toLowerCase();
+  if (/^(?:\+|joinchat\/)/.test(id)) {
+    throw new Error("This is an invite link. Use the channel’s public @username or t.me/username link. If the channel is private, give it a public username in Telegram first.");
+  }
+  if (!/^[a-z0-9_]{1,64}$/.test(id)) throw new Error("Enter a public Telegram username or t.me/username link.");
   return id;
 }
 
@@ -477,21 +498,34 @@ async function updateCommunity() {
   await load(false, true);
 }
 
-$("#account-content").onsubmit = async (event) => {
+async function submitAccount(event) {
   event.preventDefault();
   const { currentTarget } = event;
   const form = event.target;
   const action = form.dataset.accountAction;
+  const inSecurity = currentTarget.id === "security-content";
+  const status = inSecurity ? "#security-status" : action === "profile" ? "#profile-edit-status"
+    : action === "request" ? "#channel-request-status" : "#account-status";
   const fields = Object.fromEntries(new FormData(form));
   const button = event.submitter || form.querySelector("[type=submit]");
   if (action === "delete" && !confirm("Permanently delete your account and its channels?")) return;
+  let channelId;
+  if (action === "request") {
+    try {
+      channelId = parseChannel(fields.channel);
+    } catch (error) {
+      form.elements.channel.setAttribute("aria-invalid", "true");
+      setStatus(status, error.message, true);
+      return;
+    }
+  }
   button.disabled = true;
-  setStatus("#account-status", "Saving…");
+  setStatus(status, "Saving…");
   try {
     let message;
     if (action === "request") {
-      await communityApi("/channels", "POST", { id: parseChannel(fields.channel) });
-      message = "Channel requested. It will appear here while it awaits review.";
+      await communityApi("/channels", "POST", { id: channelId });
+      message = "Channel requested.";
     } else if (action === "profile") {
       await communityApi("/account/profile", "PATCH", fields);
       message = "Display name saved.";
@@ -511,7 +545,7 @@ $("#account-content").onsubmit = async (event) => {
     } else {
       if (action === "verify" || action === "reset") fields.token = accountParams().get(action);
       await communityApi(`/account/${action}`, "POST", fields);
-      if (action === "verify" || action === "reset") history.replaceState(null, "", "#account");
+      if (action === "verify" || action === "reset") history.replaceState(null, "", "#profile");
       if (["login", "signup", "reset"].includes(action)) LS.set("account_changed", Date.now());
       message = {
         verify: "Recovery email verified.", reset: "Password reset. You can sign in with your new password.",
@@ -520,16 +554,52 @@ $("#account-content").onsubmit = async (event) => {
       if (action === "reset") accountMode = "login";
     }
     if (action !== "forgot") await updateCommunity();
-    if (currentTarget.isConnected && !$("#page-account").hidden) renderAccount();
-    setStatus("#account-status", message);
+    if (action === "delete") {
+      selectSettings("appearance");
+      $("#security-status").textContent = "";
+      renderAccount();
+      location.hash = "#profile";
+      setStatus("#account-status", message);
+    } else if (inSecurity) {
+      renderSecurity();
+      const saved = currentTarget.querySelector(`[data-account-action="${action}"]`);
+      const details = saved?.closest("details");
+      if (details) {
+        details.open = true;
+        if (!$("#page-settings").hidden) details.querySelector("summary").focus();
+      }
+      setStatus(status, message);
+    } else {
+      if (action !== "forgot" && !$("#page-profile").hidden) renderAccount();
+      const notice = $(status);
+      if (notice) setStatus(status, message);
+      if (account && ["login", "verify"].includes(action)) toast(message);
+      if (action === "signup" && !$("#page-profile").hidden && $("#channel-request")) {
+        setStatus("#channel-request-status", "Account created. You can now request a channel.");
+        $("#channel-request").focus();
+      }
+      if (action === "profile" && notice) {
+        const editor = $("#profile-controls details");
+        editor.open = true;
+        editor.querySelector("summary").focus();
+      }
+    }
   } catch (error) {
-    setStatus("#account-status", error.message, true);
+    if ($(status)) setStatus(status, error.message, true);
   } finally {
     button.disabled = false;
   }
+}
+
+for (const id of ["account-content", "profile-controls", "security-content"]) $(`#${id}`).onsubmit = submitAccount;
+$("#profile-controls").oninput = ({ target }) => {
+  if (target.id === "channel-request" && target.hasAttribute("aria-invalid")) {
+    target.removeAttribute("aria-invalid");
+    setStatus("#channel-request-status", "");
+  }
 };
 
-$("#account-content").onclick = async ({ target }) => {
+async function handleAccountClick({ target }) {
   const button = target.closest("button");
   if (!button || button.type === "submit") return;
   const { accountMode: mode, channel, channelVisibility, removeChannel } = button.dataset;
@@ -541,6 +611,7 @@ $("#account-content").onclick = async ({ target }) => {
     return;
   }
   if (removeChannel && !confirm(`Permanently remove @${removeChannel} from TTV Music?`)) return;
+  const status = button.hasAttribute("data-logout") ? "#account-status" : "#channel-request-status";
   button.disabled = true;
   try {
     if (button.hasAttribute("data-logout")) {
@@ -555,20 +626,23 @@ $("#account-content").onclick = async ({ target }) => {
     }
     await updateCommunity();
     renderAccount();
-    setStatus("#account-status", removeChannel ? "Channel removed." : channelVisibility ? `Channel is now ${channelVisibility}.` : "Signed out.");
+    if ($(status)) setStatus(status, removeChannel ? "Channel removed." : channelVisibility ? `Channel is now ${channelVisibility}.` : "Signed out.");
   } catch (error) {
-    setStatus("#account-status", error.message, true);
+    const errorStatus = button.hasAttribute("data-logout") && account ? "#profile-edit-status" : status;
+    if ($(errorStatus)) setStatus(errorStatus, error.message, true);
   } finally {
     button.disabled = false;
   }
-};
+}
+
+$("#account-content").onclick = $("#profile-controls").onclick = handleAccountClick;
 
 function adminChannelForm(channel, users) {
   const { id = "", title = "", status = "approved", tier = "normal", visibility = "public", owner_id: owner = null } = channel;
   const options = (name, values, current) => `<label>${name[0].toUpperCase() + name.slice(1)}<select name="${name}">${values.map((value) =>
     `<option value="${value}" ${value === current ? "selected" : ""}>${value[0].toUpperCase() + value.slice(1)}</option>`).join("")}</select></label>`;
   return `<form class="fields admin-fields" data-admin-channel="${id}">
-    ${id ? "" : '<label>Telegram username or link<input name="channel" required maxlength="130"></label>'}
+    ${id ? "" : '<label>Public Telegram username or link<input name="channel" required maxlength="130"></label>'}
     <label>Title override<input name="title" value="${esc(title)}" maxlength="100"></label>
     <label>Owner<select name="owner_id"><option value="">Site-owned</option>${users.map((user) =>
       `<option value="${user.id}" ${user.id === owner ? "selected" : ""}>@${user.username}</option>`).join("")}</select></label>
@@ -649,13 +723,15 @@ $("#page-admin").onclick = async ({ target }) => {
 
 function renderCommunityPage(page) {
   if (page === "explore") renderExplore();
-  if (page === "account") renderAccount();
+  if (page === "settings") renderSecurity();
   if (page === "admin") void renderAdmin();
-  if (page === "profile") void refreshHistory();
+  if (page === "profile") {
+    renderAccount();
+    void refreshHistory();
+  }
 }
 
 async function startCommunity() {
-  $("#settings-account").hidden = !CFG.accounts;
   if (CFG.accounts) {
     $("#cache-hint").textContent = "Audio is saved as you listen, and access is checked each time you play it. Lowering the limit removes the least-played audio first. Browser storage limits still apply.";
   }
@@ -672,7 +748,8 @@ async function startCommunity() {
       setStatus("#account-status", error.message, true);
     }
     accountLoaded = true;
-    if (!$("#page-account").hidden) renderAccount();
+    if (!$("#page-profile").hidden) renderAccount();
+    if (!$("#page-settings").hidden) renderSecurity();
     if (!$("#page-admin").hidden) void renderAdmin();
   }
   await load();

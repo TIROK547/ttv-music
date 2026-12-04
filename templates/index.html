@@ -144,8 +144,16 @@
               <p id="profile-identity">Listening on this device</p>
               <p id="profile-storage"></p>
             </div>
-            <a href="#account" id="profile-account" class="btn" hidden>Account settings</a>
+            <div class="profile-actions" id="profile-actions" hidden>
+              <button type="button" class="btn" id="profile-channels">Your channels</button>
+              <a href="#settings" id="profile-security" class="btn">Security settings</a>
+            </div>
           </header>
+          <div class="account-content" id="profile-guest">
+            <p id="account-intro"></p>
+            <p id="account-status" role="status"></p>
+            <div id="account-content"></div>
+          </div>
           <dl class="profile-totals">
             <div><dt>This session</dt><dd id="session-time">0:00</dd></div>
             <div><dt>Total listening time</dt><dd id="total-time">0:00</dd></div>
@@ -178,6 +186,7 @@
             <p id="sessions-empty">Your sessions will appear here after you play music.</p>
             <ul id="session-list"></ul>
           </section>
+          <div class="account-content" id="profile-controls" hidden></div>
         </section>
 
         <section class="subpage" id="page-settings" aria-labelledby="settings-title" hidden>
@@ -187,7 +196,7 @@
             <button type="button" aria-pressed="false" data-setting="playback">Playback</button>
             <button type="button" aria-pressed="false" data-setting="playlist">Playlist</button>
             <button type="button" aria-pressed="false" data-setting="storage">Storage</button>
-            <a href="#account" id="settings-account" hidden>Account</a>
+            <button type="button" aria-pressed="false" data-setting="security" hidden>Security</button>
           </nav>
           <div data-settings-panel="appearance">
           <section class="settings-section" aria-labelledby="theme-title">
@@ -295,12 +304,11 @@
             <p id="archive-empty" hidden>No featured channels have a ZIP ready yet.</p>
           </section>
           </div>
-        </section>
-
-        <section class="subpage" id="page-account" aria-labelledby="account-title" hidden>
-          <header class="page-head"><div><h1 id="account-title" tabindex="-1">Account</h1><p id="account-intro">Keep using the player as a guest, or sign in to sync your library and listening history.</p></div></header>
-          <p id="account-status" role="status"></p>
-          <div id="account-content" class="account-content"></div>
+          <section class="settings-section account-content" data-settings-panel="security" aria-labelledby="security-title" hidden>
+            <h2 id="security-title">Account security</h2>
+            <p id="security-status" role="status"></p>
+            <div id="security-content"></div>
+          </section>
         </section>
 
         <section class="subpage" id="page-admin" aria-labelledby="admin-title" hidden>

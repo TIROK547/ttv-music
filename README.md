@@ -29,14 +29,16 @@ It includes a searchable player, public Explore playlists, optional accounts, an
 1. Create a Supabase project and apply the SQL files in [`supabase/migrations/`](supabase/migrations/) in filename order in its SQL Editor, or through your linked Supabase CLI. The application uses the private `music` schema via Postgres. Leave that schema out of the Supabase Data API's exposed schemas.
 2. Create a **private**, dedicated S3-compatible bucket with object versioning off. Use the provider's regular HTTPS endpoint and allow cross-origin `GET` and `HEAD` from your player origin for browser audio playback. In the app environment, set `SUPABASE_DB_URL` (Supabase **Transaction pooler**, with `sslmode=require`), `SITE_URL` (the exact public origin), and `S3_ENDPOINT_URL`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, and optionally `S3_REGION`. The app storage key only needs read access. Setting `SUPABASE_DB_URL` makes Supabase the channel source; `LIBRARY_URL` is no longer needed.
 3. Configure the sync job using the Telegram secrets and S3 variables below, pointing Actions to the **same private bucket**. Its storage key needs read, list, write, and delete access. Add `SUPABASE_SYNC_DB_URL` as an Actions secret using the Supabase **Session pooler** (port 5432) or a direct connection, with `sslmode=require`. The sync job uses a session advisory lock; do not give it the transaction pooler URL. `CHANNEL` and `CHANNELS` are ignored by the worker in managed mode.
-4. Open **Settings → Account** and create your account with a username and password. Give it admin access once from the SQL Editor:
+4. Open **Profile** and create your account with a username and password. Give it admin access once from the SQL Editor:
 
    ```sql
    update music.users set is_admin = true where username = 'your_username';
    ```
 
    Reload the app and open **Admin**. Add existing Telegram channels or approve requests, assign an owner, and select **Normal** or **Featured**. Run the GitHub sync workflow to publish the first playlists; new approvals and tier changes are picked up on the next successful sync.
-5. To enable optional password recovery, set `RESEND_API_KEY` and `RECOVERY_FROM` (an address on your verified Resend domain) in the app environment. Users add and verify their address in **Account → Security**. Username/password sign-up works without any mail configuration.
+5. To enable optional password recovery, set `RESEND_API_KEY` and `RECOVERY_FROM` (an address on your verified Resend domain) in the app environment. Users add and verify their address in **Settings → Security**. Username/password sign-up works without any mail configuration.
+
+To request a channel, sign in and open **Profile → Your channels**. Enter the channel’s public Telegram username or its `t.me/username` link. The request shows **Awaiting review** in both Profile and **Admin → Channels**. In Admin, set the status to **Approved** and save. Tracks appear after the sync job successfully imports them. You can run **Sync Telegram library** manually in GitHub Actions.
 
 For an existing deployment, add the old channels in Admin and run a sync into the private bucket before switching production to Supabase. If old copies were publicly accessible, remove or secure the old public objects and invalidate any CDN cache before relying on channel privacy. The managed sync does not modify the old bucket. An owner's visibility change or account deletion takes effect immediately for new app requests; already issued media URLs expire within five minutes, and deleted channels' storage objects are purged by the next successful sync. Making a channel private on TTV Music does not change its visibility on Telegram.
 
@@ -202,6 +204,8 @@ Pass `?channel=<username>` to target a channel. The public track list includes a
 ## Keyboard shortcuts
 
 `Space` play/pause, `N`/`P` next/previous, `Left`/`Right` seek 10s, `Up`/`Down` volume, `M` mute, `S` shuffle, `R` repeat, `F` favorite, `V` visualizer, `T` theme, `/` search, `?` help.
+
+On touch screens, swipe up on the player dock to open the full-screen player. Swipe down on its header or artwork to return to the dock. Swipe left or right on the dock or artwork for the next or previous track.
 
 ## Project layout
 

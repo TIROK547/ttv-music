@@ -628,6 +628,7 @@ input[type="range"] { margin: 0; min-width: 0; min-height: 24px; accent-color: v
 
 .profile-header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 .profile-header > div { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.profile-header > .profile-actions { flex: 0 1 auto; display: flex; flex-wrap: wrap; gap: 8px; }
 .profile-initial {
   display: grid;
   place-items: center;
@@ -674,7 +675,10 @@ a.collection-main:hover strong { text-decoration: underline; }
 .collection-list .track-play span { white-space: normal; }
 #recent-tracks li { display: block; }
 #explore-back { display: inline-block; margin-bottom: 10px; }
-#explore-status, #admin-status, #account-status { color: var(--dim); }
+#explore-status, #admin-status, .account-content [role="status"], #account-intro { color: var(--dim); }
+#profile-guest, #profile-controls { margin-block: 20px; }
+#account-intro, #account-status { margin-bottom: 12px; }
+.account-content [role="status"]:empty { margin: 0; }
 .form-error { color: var(--tx) !important; font-weight: 650; }
 .fields { display: grid; justify-items: start; gap: 10px; margin: 12px 0; }
 .fields label { display: grid; gap: 5px; width: min(100%, 32ch); }
@@ -1065,6 +1069,8 @@ html:has(#full-player[open]) { overflow: hidden; }
 }
 #full-player .dialog-head h2 { font-size: clamp(1.05rem, 3vw, 1.45rem); }
 .player-header-actions { display: flex; gap: 8px; align-items: center; }
+body > #deck .dock-track, #full-player .player-bar, #full-player .stage { touch-action: none; }
+#deck input[type="range"] { touch-action: pan-y; }
 @media (max-width: 440px) {
 }
 @font-face {
