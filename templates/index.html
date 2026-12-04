@@ -32,7 +32,10 @@
           <svg class="brand-icon" viewBox="0 0 64 64" width="46" height="46" fill="currentColor" aria-hidden="true"><use href="/static/icon.svg#note"/></svg>
           <span class="brand-name">{{SITE_NAME}}</span>
         </a>
-        <nav class="navigation" aria-label="Main">
+        <button type="button" class="ib" id="nav-toggle" aria-label="Menu" aria-expanded="false" aria-controls="main-nav">
+          <span data-ic="menu"></span><span data-ic="close"></span>
+        </button>
+        <nav class="navigation" id="main-nav" aria-label="Main">
           <a href="#library" aria-current="page"><span data-ic="library"></span>Library</a>
           <a href="#explore"><span data-ic="explore"></span>Explore</a>
           <a href="#profile"><span data-ic="profile"></span>Profile</a>

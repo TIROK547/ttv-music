@@ -62,6 +62,8 @@ const IC = {
   admin: ["M12 3l8 4v5c0 5-3 8-8 9-5-1-8-4-8-9V7l8-4Zm-3 9 2 2 4-4"],
   settings: ["M4 6h16M4 12h16M4 18h16M8 3v6m8 0v6m-6 0v6"],
   telegram: ["M3 11 21 4l-4 16-6-5-3 3v-6l9-5"],
+  menu: ["M4 6h16M4 12h16M4 18h16"],
+  close: ["m6 6 12 12M18 6 6 18"],
   search: ["M21 21l-5-5m2-5a7 7 0 1 1-14 0 7 7 0 1 1 14 0"],
   play: ["M8 5v14l11-7z", 1],
   pause: ["M6 5h4v14H6zM14 5h4v14h-4z", 1],
@@ -2165,6 +2167,29 @@ function renderProfile() {
   }).join("");
 }
 
+const navToggle = $("#nav-toggle");
+const navSidebar = navToggle.closest(".sidebar");
+const navExpanded = () => navToggle.getAttribute("aria-expanded") === "true";
+const closeNav = () => navToggle.setAttribute("aria-expanded", "false");
+navToggle.onclick = () => navToggle.setAttribute("aria-expanded", String(!navExpanded()));
+document.addEventListener("click", ({ target }) => {
+  if (!navExpanded()) return;
+  const link = target.closest("#main-nav a, .sidebar .brand");
+  if (link || !navSidebar.contains(target)) closeNav();
+  if (link?.matches("#main-nav a") && link.hash === location.hash) navToggle.focus();
+});
+document.addEventListener("focusin", ({ target }) => {
+  if (navExpanded() && !navSidebar.contains(target)) closeNav();
+});
+navSidebar.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !navExpanded()) return;
+  event.preventDefault();
+  closeNav();
+  navToggle.focus();
+});
+matchMedia("(max-width: 700px), (pointer: coarse) and (max-height: 550px)")
+  .addEventListener("change", closeNav);
+
 function showPage(focus = false) {
   const requested = location.hash.slice(1).split(/[/?]/, 1)[0];
   const page = requested === "account" ? "profile"
@@ -2179,6 +2204,7 @@ function showPage(focus = false) {
   if (page === "profile") renderProfile();
   renderCommunityPage(page);
   if (focus) {
+    closeNav();
     window.scrollTo(0, 0);
     $(`#${page}-title`).focus({ preventScroll: true });
   }

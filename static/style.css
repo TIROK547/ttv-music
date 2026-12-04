@@ -256,6 +256,7 @@ svg { display: block; width: 1.25em; height: 1.25em; }
   height: 46px;
 }
 .navigation { display: grid; gap: 4px; }
+#nav-toggle { display: none; }
 .navigation a {
   display: flex;
   align-items: center;
@@ -531,9 +532,7 @@ input[type="range"] { margin: 0; min-width: 0; min-height: 24px; accent-color: v
   .brand { font-size: .9rem; gap: 5px; min-width: 0; }
   .brand-icon { width: 28px; height: 28px; }
   .brand-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .navigation { display: flex; flex: none; gap: 2px; }
-  .navigation a { min-height: 44px; padding: 0 6px; font-size: .82rem; }
-  .navigation a > span, .channel-rail, #helpb { display: none; }
+  .channel-rail, #helpb { display: none; }
   main { padding: 19px 12px; }
   .dock { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "track extras" "transport transport"; gap: 0 4px; }
   .dock-track { grid-area: track; gap: 7px; font-size: .83rem; }
@@ -1571,7 +1570,39 @@ select option { background: var(--panel); color: var(--tx); }
   #deck .vol { min-width: calc(44px + max(80px, 5.5rem) + 3px); }
   #deck .ex .ib, #deck .tr .ib { min-width: 44px; min-height: 44px; }
   #deck #seek { min-height: 32px; }
-  .navigation { min-width: 0; max-width: 100%; overflow-x: auto; }
+  #nav-toggle {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 44px;
+    height: 44px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
+  }
+  #nav-toggle svg { display: block; width: 22px; height: 22px; }
+  #nav-toggle[aria-expanded="true"] { color: var(--a); background: var(--selected); }
+  #nav-toggle[aria-expanded="false"] [data-ic="close"],
+  #nav-toggle[aria-expanded="true"] [data-ic="menu"] { display: none; }
+  #main-nav {
+    display: none;
+    position: absolute;
+    inset-block-start: calc(100% + 6px);
+    inset-inline-end: max(10px, env(safe-area-inset-right));
+    width: min(17rem, calc(100% - max(10px, env(safe-area-inset-left)) - max(10px, env(safe-area-inset-right))));
+    max-height: max(44px, calc(100dvh - var(--measured-dock, var(--dock-height)) - 62px - env(safe-area-inset-top)));
+    overflow: auto;
+    overscroll-behavior: contain;
+    gap: 0;
+    padding: 4px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--panel);
+    box-shadow: 0 8px 22px #0003;
+  }
+  #nav-toggle[aria-expanded="true"] + #main-nav { display: grid; }
+  #main-nav a { min-height: 44px; transform: none; }
+  #main-nav a > span { display: grid; }
   #full-player { overflow-y: auto; }
   #full-player .full-player-content { height: auto; min-height: 100%; grid-template-rows: auto minmax(10rem, 1fr) auto; }
   #full-player .lyrics-panel { max-height: max(12rem, 44dvh); }
