@@ -119,9 +119,11 @@
           <header class="page-head explore-head">
             <a href="#explore" id="explore-back" hidden>← Explore</a>
             <h1 id="explore-title" tabindex="-1">Explore</h1>
-            <p id="explore-intro"></p>
           </header>
-          <label class="search explore-search" id="explore-search"><span data-ic="search"></span>
+          <nav class="settings-tabs" id="explore-tabs" aria-label="Explore sections">
+            <a href="#explore" data-tab="feed">For you</a><a href="#explore/~channels" data-tab="channels">Channels</a>
+          </nav>
+          <label class="search" id="explore-search" hidden><span data-ic="search"></span>
             <input id="explore-q" type="search" placeholder="Search channels" autocomplete="off" aria-label="Search all channels">
           </label>
           <p id="explore-status" role="status"></p>

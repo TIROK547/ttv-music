@@ -165,44 +165,44 @@ function feedTracks(publicIds) {
   return { mixed, plays };
 }
 
-function postHtml(track, item, plays) {
-  const count = plays.get(track.id)?.[1];
+function feedRow(track, item) {
   const liked = favs.has(track.id);
-  return `<article class="post" data-post="${esc(track.id)}">
-    <header class="post-head">
-      <a class="post-who" href="#explore/${item.id}">${avatar(item)}<span><strong dir="auto">${esc(channelTitle(item))}</strong><small>@${item.id}${item.tier === "featured" ? " · Featured" : ""}</small></span></a>
-      ${followButton(item)}
-    </header>
-    <button class="post-cover" type="button" data-feed-play="${esc(track.id)}" aria-label="Play ${esc(track.title)}">
-      <img loading="lazy" src="${coverSrc(track)}" alt="">
-      <span class="post-play">${ic("play")}</span>
-    </button>
-    <div class="post-actions">
-      <button class="ib" type="button" data-feed-fav="${esc(track.id)}" aria-pressed="${liked}" aria-label="Favorite ${esc(track.title)}">${ic("heart", liked)}</button>
-      <button class="ib" type="button" data-feed-more="${esc(track.id)}" aria-label="More actions for ${esc(track.title)}" aria-haspopup="dialog" aria-controls="track-menu">${ic("more")}</button>
-      <span class="post-time">${durationLabel(durationOf(track))}${count ? ` · ${count} ${count === 1 ? "play" : "plays"}` : ""}</span>
-    </div>
-    <p class="post-title" dir="auto"><strong>${esc(track.title)}</strong> <span>${esc(track.artist || "Unknown artist")}</span></p>
-  </article>`;
+  const following = follows.has(item.id);
+  return `<li data-id="${esc(track.id)}" class="track-grid${track.id === cur ? " cur" : ""}">
+    <button class="track-play" type="button" data-feed-play="${esc(track.id)}" aria-label="${esc(trackActionLabel(track))}">${thumbnail(track, true)}<span dir="auto">${esc(track.title)}</span></button>
+    <span class="track-source"><span dir="auto">${esc(track.artist || "Unknown artist")}</span>
+      <span><a href="#explore/${item.id}">@${item.id}</a><i class="sep"> · </i><button class="follow-btn" type="button" data-follow="${item.id}" aria-pressed="${following}" aria-label="${following ? "Unfollow" : "Follow"} @${item.id}">${following ? "Following" : "Follow"}</button></span></span>
+    <span class="track-time">${durationLabel(durationOf(track))}</span>
+    <button class="mini" type="button" data-feed-fav="${esc(track.id)}" aria-label="Favorite" aria-pressed="${liked}">${ic("heart", liked)}</button>
+    <button class="mini" type="button" data-feed-more="${esc(track.id)}" aria-label="More actions for ${esc(track.title)}" aria-haspopup="dialog" aria-controls="track-menu">${ic("more")}</button>
+  </li>`;
+}
+
+function markExplore() {
+  for (const row of $$("#explore-content li[data-id]")) row.classList.toggle("cur", row.dataset.id === cur);
 }
 
 function renderExplore() {
   if ($("#page-explore").hidden) return;
   const requested = location.hash.split("/", 2)[1];
-  const channel = requested && channelInfo.get(requested);
-  const publicChannels = [...channelInfo.values()].filter((item) => item.visibility !== "private");
+  const tab = requested === "~channels" ? "channels" : "feed";
+  const channel = requested && tab === "feed" && channelInfo.get(requested);
+  const publicChannels = [...channelInfo.values()].filter((item) => item.visibility !== "private")
+    .sort((a, b) => (b.tier === "featured") - (a.tier === "featured") || channelTitle(a).localeCompare(channelTitle(b)));
   const publicIds = new Set(publicChannels.map((item) => item.id));
   const content = $("#explore-content");
-  const query = $("#explore-q").value.trim().toLowerCase().replace(/^@/, "");
   const loaded = lastTrackList !== undefined;
+  const sub = Boolean(requested && tab === "feed");
   let status = loadError || (loaded ? "" : "Loading channels…");
-  $("#explore-back").hidden = !requested;
-  $("#explore-search").hidden = Boolean(requested);
+  $("#explore-back").hidden = !sub;
+  $("#explore-tabs").hidden = sub;
+  $("#explore-search").hidden = tab !== "channels";
+  for (const link of $$("#explore-tabs a")) link.toggleAttribute("aria-current", link.dataset.tab === tab);
+  for (const link of $$("#explore-tabs a[aria-current]")) link.setAttribute("aria-current", "true");
   $("#explore-title").textContent = channel ? channelTitle(channel) : "Explore";
-  $("#explore-intro").textContent = "";
   if (CFG.accounts && topPlays === undefined) void loadTop();
 
-  if (requested) {
+  if (sub) {
     if (!channel) {
       content.replaceChildren();
       return setStatus("#explore-status", status || "This playlist is unavailable.");
@@ -223,26 +223,27 @@ function renderExplore() {
     return setStatus("#explore-status", status);
   }
 
-  if (query) {
-    const matches = publicChannels.filter((item) => `${item.title} ${item.id}`.toLowerCase().includes(query));
+  if (tab === "channels") {
+    const query = $("#explore-q").value.trim().toLowerCase().replace(/^@/, "");
+    const matches = publicChannels.filter((item) => !query || `${item.title} ${item.id}`.toLowerCase().includes(query));
     const counts = new Map();
     for (const track of T) counts.set(track.channel, (counts.get(track.channel) || 0) + 1);
-    content.innerHTML = `<ul class="collection-list results" aria-label="Channel results">${matches.map((item) => {
+    content.innerHTML = `<ul class="collection-list results" aria-label="Channels">${matches.map((item) => {
       const count = counts.get(item.id) || 0;
-      return `<li><a class="collection-main" href="#explore/${item.id}">${avatar(item)}
+      return `<li><a class="collection-main" href="#explore/${item.id}">${avatar(item, "lg")}
         <span><strong dir="auto">${esc(channelTitle(item))}</strong><small>@${item.id} · ${count} ${count === 1 ? "track" : "tracks"}${item.tier === "featured" ? " · Featured" : ""}</small></span></a>
         ${followButton(item)}</li>`;
     }).join("")}</ul>`;
-    return setStatus("#explore-status", status || (matches.length ? "" : `No channels match “${$("#explore-q").value.trim()}”.`));
+    if (!status && !publicChannels.length) status = "No public channels have been added yet.";
+    else if (!status && !matches.length) status = `No channels match “${$("#explore-q").value.trim()}”.`;
+    return setStatus("#explore-status", status);
   }
 
-  const { mixed, plays } = feedTracks(publicIds);
+  const { mixed } = feedTracks(publicIds);
   const shown = mixed.slice(0, feedLimit);
   feedOrder = mixed.map((track) => track.id);
-  const featured = publicChannels.slice().sort((a, b) => (b.tier === "featured") - (a.tier === "featured"));
-  content.innerHTML = `${featured.length ? `<nav class="stories" aria-label="Channels">${featured.map((item) =>
-      `<a class="story${follows.has(item.id) ? " followed" : ""}" href="#explore/${item.id}">${avatar(item, "lg")}<span dir="auto">${esc(channelTitle(item))}</span></a>`).join("")}</nav>` : ""}
-    <div class="feed">${shown.map((track) => postHtml(track, channelInfo.get(track.channel), plays)).join("")}</div>
+  content.innerHTML = `<div class="track-head track-grid" aria-hidden="true"><span>Title</span><span>Artist / Channel</span><span>Time</span></div>
+    <ul id="explore-list" aria-label="Recommended tracks">${shown.map((track) => feedRow(track, channelInfo.get(track.channel))).join("")}</ul>
     ${mixed.length > shown.length ? '<button type="button" class="btn feed-more" data-feed-more-posts>Show more</button>' : ""}`;
   if (!status && !publicChannels.length) status = "No public channels have been added yet.";
   else if (!status && !mixed.length) status = "Nothing to play here yet. Check back after the next sync.";
@@ -264,7 +265,6 @@ function setFollow(id, enabled, listener) {
     button.setAttribute("aria-pressed", enabled);
     button.setAttribute("aria-label", `${enabled ? "Unfollow" : "Follow"} @${id}`);
   }
-  for (const story of $$(`.story[href="#explore/${id}"]`)) story.classList.toggle("followed", enabled);
 }
 
 function updateNowFollow() {
@@ -346,6 +346,7 @@ $("#explore-content").onclick = async ({ target }) => {
   const feed = target.closest("[data-feed-play]");
   if (feed) {
     const id = feed.dataset.feedPlay;
+    if (isActiveTrack(id)) return openFullPlayer(feed);
     if (isActiveTrack(id)) return toggle();
     playlistChannel = null;
     playlistTracks = feedOrder.slice();

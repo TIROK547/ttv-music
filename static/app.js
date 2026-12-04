@@ -429,6 +429,7 @@ function deck(t) {
   $("#du").textContent = durationLabel(au.duration > 0 && Number.isFinite(au.duration) ? au.duration : durationOf(t));
   $("#src").innerHTML = channelLink(t.channel, false);
   updateNowFollow();
+  markExplore?.();
   document.title = t.title + " · " + CFG.name;
   if (trackChanged && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
     for (const element of [$(".now-details"), $(".dock-meta")]) {
