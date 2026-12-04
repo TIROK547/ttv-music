@@ -455,11 +455,25 @@ async def sync_library(tg: TelegramClient, storage: S3Bucket, channel: str, work
                 tg, message, storage, existing, prefix, workspace,
                 previous.tracks.get(message.id) if previous else None,
             )
+    photo_url = previous.photo_url if previous else None
+    try:
+        photo = await tg.download_profile_photo(entity, file=bytes)
+        if photo:
+            digest = hashlib.sha256(photo).hexdigest()[:16]
+            photo_key = f"{prefix}/avatar/{digest}.jpg"
+            if photo_key not in existing:
+                await asyncio.to_thread(storage.upload_bytes, photo_key, photo, "image/jpeg")
+            photo_url = storage.url(photo_key)
+            stale = [key for key in existing if key.startswith(f"{prefix}/avatar/") and key != photo_key]
+            if stale:
+                await asyncio.to_thread(storage.delete_objects, stale)
+    except Exception as error:
+        print(f"Could not update the channel photo: {type(error).__name__}", flush=True)
     archive_url = None
     if featured:
         archive_url = await asyncio.to_thread(publish_archive, storage, tracks, existing, prefix, channel, workspace)
     library = Library(
-        channel=channel, channel_title=entity.title, tracks=tracks, archive_url=archive_url,
+        channel=channel, channel_title=entity.title, tracks=tracks, archive_url=archive_url, photo_url=photo_url,
     )
     if library == previous:
         print(f"Library unchanged ({len(tracks)} tracks)")

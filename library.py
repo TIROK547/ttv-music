@@ -27,3 +27,4 @@ class Library(BaseModel):
     channel_title: str
     tracks: dict[int, PublishedTrack]
     archive_url: AnyHttpUrl | None = None
+    photo_url: AnyHttpUrl | None = None

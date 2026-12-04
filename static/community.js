@@ -138,9 +138,9 @@ const channelTitle = (item) => item.title || "@" + item.id;
 let feedLimit = 12, feedOrder = [];
 
 function avatar(item, size = "") {
-  const preview = T.find((track) => track.channel === item.id && track.cover);
+  const photo = item.avatar ? `${mediaBase}/avatar?channel=${encodeURIComponent(item.id)}&v=${item.avatar}` : "";
   const initial = ([...channelTitle(item).replace(/^@/, "")][0] || "?").toUpperCase();
-  return `<span class="avatar ${size}" aria-hidden="true">${preview ? `<img loading="lazy" src="${coverUrl(preview)}" alt="">` : ""}<b>${esc(initial)}</b></span>`;
+  return `<span class="avatar ${size}" aria-hidden="true"><b>${esc(initial)}</b>${photo ? `<img loading="lazy" src="${photo}" alt="" onerror="this.remove()">` : ""}</span>`;
 }
 
 function followButton({ id }) {
@@ -165,13 +165,13 @@ function feedTracks(publicIds) {
   return { mixed, plays };
 }
 
-function feedRow(track, item) {
+function feedRow(track, item, plain = false) {
   const liked = favs.has(track.id);
   const following = follows.has(item.id);
   return `<li data-id="${esc(track.id)}" class="track-grid${track.id === cur ? " cur" : ""}">
     <button class="track-play" type="button" data-feed-play="${esc(track.id)}" aria-label="${esc(trackActionLabel(track))}">${thumbnail(track, true)}<span dir="auto">${esc(track.title)}</span></button>
     <span class="track-source"><span dir="auto">${esc(track.artist || "Unknown artist")}</span>
-      <span><a href="#explore/${item.id}">@${item.id}</a><i class="sep"> · </i><button class="follow-btn" type="button" data-follow="${item.id}" aria-pressed="${following}" aria-label="${following ? "Unfollow" : "Follow"} @${item.id}">${following ? "Following" : "Follow"}</button></span></span>
+      ${plain ? "" : `<span><a href="#explore/${item.id}">@${item.id}</a><i class="sep"> · </i><button class="follow-btn" type="button" data-follow="${item.id}" aria-pressed="${following}" aria-label="${following ? "Unfollow" : "Follow"} @${item.id}">${following ? "Following" : "Follow"}</button></span>`}</span>
     <span class="track-time">${durationLabel(durationOf(track))}</span>
     <button class="mini" type="button" data-feed-fav="${esc(track.id)}" aria-label="Favorite" aria-pressed="${liked}">${ic("heart", liked)}</button>
     <button class="mini" type="button" data-feed-more="${esc(track.id)}" aria-label="More actions for ${esc(track.title)}" aria-haspopup="dialog" aria-controls="track-menu">${ic("more")}</button>
@@ -216,10 +216,8 @@ function renderExplore() {
         ${followButton(channel)}
       </div>
       ${channel.archive ? `<a class="text-link" href="${mediaBase}/download-all?channel=${channel.id}" download>${ic("dl")}Download ZIP</a>` : ""}
-      <ul class="collection-list" aria-label="Playlist tracks">${tracks.map((track) => `<li>
-        <button class="track-play" type="button" data-explore-play="${esc(track.id)}" aria-label="Play ${esc(track.title)}">
-          ${thumbnail(track)}<span><strong dir="auto">${esc(track.title)}</strong><small dir="auto">${esc(track.artist || "Unknown artist")}</small></span>
-        </button><span class="track-time">${durationLabel(durationOf(track))}</span></li>`).join("")}</ul>`;
+      <div class="track-head track-grid" aria-hidden="true"><span>Title</span><span>Artist</span><span>Time</span></div>
+      <ul id="explore-list" data-channel="${channel.id}" aria-label="Playlist tracks">${tracks.map((track) => feedRow(track, channel, true)).join("")}</ul>`;
     return setStatus("#explore-status", status);
   }
 
@@ -348,8 +346,9 @@ $("#explore-content").onclick = async ({ target }) => {
     const id = feed.dataset.feedPlay;
     if (isActiveTrack(id)) return openFullPlayer(feed);
     if (isActiveTrack(id)) return toggle();
-    playlistChannel = null;
-    playlistTracks = feedOrder.slice();
+    const own = feed.closest("[data-channel]")?.dataset.channel;
+    playlistChannel = own || null;
+    playlistTracks = own ? null : feedOrder.slice();
     return play(id);
   }
   const favorite = target.closest("[data-feed-fav]");

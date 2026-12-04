@@ -65,7 +65,10 @@ FOOTER_LINKS = os.getenv("FOOTER_LINKS", "")  # "Label|https://url,Label 2|https
 BASE = Path(__file__).resolve().parent
 PAGE = (BASE / "templates" / "index.html").read_text(encoding="utf-8")
 ASSET_VERSION = hashlib.sha256(
-    PAGE.encode() + b"".join((BASE / "static" / name).read_bytes() for name in ("style.css", "app.js", "community.js", "sw.js"))
+    PAGE.encode() + b"".join(
+        (BASE / "static" / name).read_bytes()
+        for name in ("style.css", "app.js", "community.js", "sw.js", "icon.svg", "icon.png")
+    )
 ).hexdigest()[:12]
 MAX_USERS = max(0, int(os.getenv("MAX_USERS_PER_HOUR", "20")))
 ON_VERCEL = os.getenv("VERCEL") == "1"
@@ -337,6 +340,7 @@ async def load_catalog(request, catalog, response):
         row.pop("generation")
         row["title"] = row["title"] or (library.channel_title if library else "")
         row["archive"] = bool(library and library.archive_url and row["tier"] == "featured")
+        row["avatar"] = hashlib.sha256(str(library.photo_url).encode()).hexdigest()[:8] if library and library.photo_url else ""
         if library is None:
             missing.append(row["id"])
     if missing:
@@ -397,6 +401,16 @@ async def cover(request: Request, tid: int, channel: str | None = None):
     if track.cover_url is None:
         raise HTTPException(404, "no cover for this track")
     return media_redirect(request, track.cover_url)
+
+
+@app.head("/api/avatar", include_in_schema=False)
+@app.get("/api/avatar")
+@app.api_route("/api/media/avatar", methods=["GET", "HEAD"])
+async def avatar(request: Request, channel: str | None = None):
+    library = await get_library(request, channel)
+    if library.photo_url is None:
+        raise HTTPException(404, "no photo for this channel")
+    return media_redirect(request, library.photo_url)
 
 
 @app.head("/api/download-all", include_in_schema=False)
