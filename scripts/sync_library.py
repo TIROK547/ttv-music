@@ -27,7 +27,8 @@ from mutagen import File, MutagenError
 from pydantic import AnyHttpUrl
 from telethon import TelegramClient, errors
 from telethon.sessions import StringSession
-from telethon.tl.types import Channel, InputMessagesFilterMusic, Message
+from telethon.tl.functions.messages import CheckChatInviteRequest
+from telethon.tl.types import Channel, ChatInviteAlready, InputMessagesFilterMusic, Message
 
 from cover_art import embedded_cover, read_embedded_cover, thumbnail_edge
 from library import Library, PublishedTrack
@@ -433,8 +434,9 @@ def media_keys(storage: S3Bucket, library: Library) -> set[str]:
 
 
 async def sync_library(tg: TelegramClient, storage: S3Bucket, channel: str, workspace: Path, *,
-                       featured: bool, generation=None):
-    entity = await tg.get_entity(channel)
+                       featured: bool, generation=None, entity=None):
+    if entity is None:
+        entity = await tg.get_entity(channel)
     if not isinstance(entity, Channel):
         raise TypeError("CHANNELS must contain public Telegram channel usernames")
 
@@ -501,7 +503,24 @@ async def sync_library(tg: TelegramClient, storage: S3Bucket, channel: str, work
         await asyncio.to_thread(storage.delete_objects, obsolete)
 
 
-async def sync_channels(tg, storage, channels, *, managed=False):
+class PrivateChannelMembershipRequired(Exception):
+    pass
+
+
+async def resolve_private_invite(tg, db, channel, generation, invite):
+    result = await tg(CheckChatInviteRequest(invite))
+    if not isinstance(result, ChatInviteAlready) or not isinstance(result.chat, Channel) or not result.chat.broadcast:
+        raise PrivateChannelMembershipRequired
+    # Keep the Telegram ID after validation so the invite can expire or be revoked.
+    cursor = await db.execute("""
+        update music.channels
+        set telegram_channel_id = %s, telegram_invite = null, title = coalesce(nullif(title, ''), %s)
+        where id = %s and generation = %s and status = 'approved' and telegram_invite = %s
+        """, (result.chat.id, result.chat.title[:100], channel, generation, invite))
+    return result.chat if cursor.rowcount else None
+
+
+async def sync_channels(tg, storage, channels, *, db=None):
     if not channels:
         return []
     print("Connecting to Telegram", flush=True)
@@ -509,16 +528,31 @@ async def sync_channels(tg, storage, channels, *, managed=False):
     if not await tg.is_user_authorized():
         raise SystemExit("TG_SESSION is invalid or expired; run login.py to create a new one")
     failed = []
+    managed = db is not None
+    member_channels = None
     # Managed channels may be private even though the Action logs are public.
     with open(os.devnull, "w") if managed else nullcontext() as quiet:
-        for index, (channel, featured, generation) in enumerate(channels, 1):
+        for index, (channel, featured, generation, invite, peer_id) in enumerate(channels, 1):
             label = f"channel {index} of {len(channels)}" if managed else f"@{channel}"
             if managed:
                 print(f"Syncing {label}", flush=True)
             try:
                 output = redirect_stdout(quiet) if managed else nullcontext()
                 with TemporaryDirectory(prefix="ttv-music-") as workspace, output:
-                    await sync_library(tg, storage, channel, Path(workspace), featured=featured, generation=generation)
+                    entity = None
+                    if invite:
+                        entity = await resolve_private_invite(tg, db, channel, generation, invite)
+                        if entity is None:
+                            continue
+                    elif peer_id:
+                        if member_channels is None:
+                            member_channels = {dialog.entity.id: dialog.entity async for dialog in tg.iter_dialogs()
+                                               if isinstance(dialog.entity, Channel) and dialog.entity.broadcast}
+                        entity = member_channels.get(peer_id)
+                        if entity is None:
+                            raise PrivateChannelMembershipRequired
+                    await sync_library(tg, storage, channel, Path(workspace),
+                                       featured=featured, generation=generation, entity=entity)
             except Exception as error:
                 failed.append(channel)
                 print(f"Sync failed for {label}: {type(error).__name__ if managed else str(error)}", flush=True)
@@ -551,10 +585,11 @@ async def sync_managed(tg, storage, dsn):
             await db.execute("delete from music.sessions where expires_at <= now()")
             await db.execute("delete from music.email_links where expires_at <= now()")
             channels = await (await db.execute("""
-                select id, tier = 'featured', generation from music.channels where status = 'approved' order by id
+                select id, tier = 'featured', generation, telegram_invite, telegram_channel_id
+                from music.channels where status = 'approved' order by id
                 """)).fetchall()
             try:
-                failed = await sync_channels(tg, storage, channels, managed=True)
+                failed = await sync_channels(tg, storage, channels, db=db)
             finally:
                 cleanup_failed = await purge_deleted_media(db, storage)
             return sorted(set(failed + cleanup_failed))
@@ -604,7 +639,7 @@ async def main():
     )
     try:
         failed = (await sync_managed(tg, storage, managed) if managed else
-                  await sync_channels(tg, storage, [(channel, channel in featured, None) for channel in channels]))
+                  await sync_channels(tg, storage, [(channel, channel in featured, None, None, None) for channel in channels]))
         if failed:
             raise SystemExit(f"Could not sync or remove {len(failed)} channel(s)." if managed else f"Could not sync: {', '.join(failed)}")
     finally:

@@ -550,7 +550,7 @@ function render() {
   const available = T.filter((t) => enabled.has(t.channel));
   V = available.filter(
     (t) => (!channelFilter || t.channel === channelFilter) && (!S.favOnly || favs.has(t.id)) &&
-      `${t.title} ${t.artist} @${t.channel}`.toLowerCase().includes(q),
+      `${t.title} ${t.artist} ${channelName(t.channel)} ${channelIdentity(channelInfo.get(t.channel) || { id: t.channel })}`.toLowerCase().includes(q),
   );
   const sorting = {
     new: (a, b) => b.date.localeCompare(a.date),
@@ -564,7 +564,7 @@ function render() {
     const favorite = favs.has(t.id);
     return `<li data-id="${t.id}" class="track-grid${t.id === cur ? " cur" : ""}">
       <button class="track-play" type="button" aria-label="${esc(trackActionLabel(t))}">${thumbnail(t, true)}<span dir="auto">${esc(t.title)}</span></button>
-      <span class="track-source"><span dir="auto">${esc(t.artist || "Unknown artist")}</span><span>@${esc(t.channel)}</span></span>
+      <span class="track-source"><span dir="auto">${esc(t.artist || "Unknown artist")}</span><span>${esc(channelInfo.get(t.channel)?.invite_only ? channelName(t.channel) : "@" + t.channel)}</span></span>
       <span class="track-time">${durationLabel(durationOf(t))}</span>
       <button class="mini" data-f aria-label="Favorite" aria-pressed="${favorite}">${ic("heart", favorite)}</button>
       <button type="button" class="mini" data-menu aria-label="More actions for ${esc(t.title)}" aria-haspopup="dialog" aria-controls="track-menu">${ic("more")}</button>
@@ -1654,6 +1654,7 @@ cacheLimit.onchange = () => requestCacheLimit(Number(cacheLimit.value));
 let lastTrackList, loadError = "", missingChannels = [], loading = false, usingSavedList = false;
 let loadVersion = 0;
 function channelLink(id, icon) {
+  if (channelInfo.get(id)?.invite_only) return `<a href="#explore/${id}">${esc(channelName(id))}</a>`;
   return `<a href="https://t.me/${encodeURIComponent(id)}" target="_blank" rel="noopener">${icon ? ic("telegram") : ""}@${esc(id)}</a>`;
 }
 
@@ -1661,13 +1662,14 @@ function showChannelOptions() {
   const available = [...follows].filter(([id]) => channels.has(id));
   $("#channel-options").innerHTML = available.map(([id, selected]) =>
     `<label class="channel-option"><input type="checkbox" value="${esc(id)}" ${selected ? "checked" : ""}>
-      <span>${channels.get(id) ? esc(channels.get(id)) + " · " : ""}@${esc(id)}</span>
+      <span>${esc(channelInfo.get(id)?.invite_only ? channelName(id) : [channels.get(id), "@" + id].filter(Boolean).join(" · "))}</span>
       <button type="button" class="chip" data-open="${esc(id)}">Open</button></label>`
   ).join("");
   $("#channel-note").textContent = available.length ? "" : "Follow a channel to add it to your playlist.";
 }
 
-const channelName = (id) => channels.get(id) || "@" + id;
+const channelIdentity = (item) => item.invite_only ? "Private Telegram channel" : "@" + item.id;
+const channelName = (id) => channels.get(id) || channelIdentity(channelInfo.get(id) || { id });
 function updateChannelLinks() {
   const active = activeChannels();
   if (channelFilter && !active.includes(channelFilter)) channelFilter = "";
@@ -1681,7 +1683,7 @@ function updateChannelLinks() {
   const archived = [...channelInfo.values()].filter((channel) => channel.archive);
   $("#archive-empty").hidden = !!archived.length;
   $("#archive-links").innerHTML = archived.map(({ id }) =>
-    `<li><a class="btn" href="${mediaBase}/download-all?channel=${encodeURIComponent(id)}" download><span>${ic("dl")}</span>@${esc(id)} ZIP</a></li>`
+    `<li><a class="btn" href="${mediaBase}/download-all?channel=${encodeURIComponent(id)}" download><span>${ic("dl")}</span>${esc(channelInfo.get(id)?.invite_only ? channelName(id) : "@" + id)} ZIP</a></li>`
   ).join("");
 }
 

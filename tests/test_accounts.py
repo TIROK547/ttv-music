@@ -1,17 +1,19 @@
+import asyncio
 import json
 import os
 import re
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 import httpx
 import psycopg
 from fastapi.testclient import TestClient
+from telethon.tl.types import Channel, ChatInviteAlready
 
 import accounts
 import app
-from scripts.sync_library import purge_deleted_media
+from scripts.sync_library import purge_deleted_media, sync_channels
 from storage import channel_prefix
 
 TEST_DB = os.getenv("TTV_TEST_DATABASE_URL")
@@ -96,6 +98,76 @@ class AccountsTest(unittest.TestCase):
         self.request("GET", route, 404)
         self.as_user(owner_token)
         self.request("GET", route, 503)
+
+    def test_invite_only_channel_stays_private_and_syncs_after_invite_is_cleared(self):
+        owner, owner_token = self.sign_up("owner")
+        fan, fan_token = self.sign_up("fan")
+        admin, admin_token = self.sign_up("admin")
+        self.db.execute("update music.users set is_admin = true where id = %s", (admin,))
+        self.as_user(owner_token)
+        invite = "CaseSensitive_" + uuid4().hex
+        self.request("POST", "/api/channels", 422, {"id": self.channel, "invite": invite})
+        self.channel = self.request("POST", "/api/channels", 201, {"invite": invite}).json()["id"]
+        self.assertNotIn(invite, self.channel)
+        self.request("POST", "/api/channels", 409, {"invite": invite})
+        owner_state = self.request("GET", "/api/account", 200).json()
+        self.assertEqual(owner_state["channels"][0]["status"], "pending")
+        self.assertNotIn(invite, json.dumps(owner_state))
+        self.assertEqual(owner_state["follows"], [{"channel_id": self.channel, "selected": True}])
+
+        self.as_user(admin_token)
+        row = next(item for item in self.request("GET", "/api/admin", 200).json()["channels"] if item["id"] == self.channel)
+        self.assertEqual(row["telegram_invite"], invite)
+        path = "/api/admin/channels/" + self.channel
+        settings = {"owner_id": owner, "status": "approved", "tier": "normal", "visibility": "private"}
+        self.request("PATCH", path, 400, {**settings, "visibility": "public"})
+        self.request("PATCH", path, 400, {**settings, "owner_id": fan})
+        self.request("PATCH", path, 200, settings)
+
+        entity = Mock(spec=Channel, id=1_000_000 + int(uuid4().hex[:8], 16), title="Private playlist", broadcast=True)
+        telegram = AsyncMock(is_user_authorized=AsyncMock(return_value=True))
+
+        async def dialogs():
+            yield Mock(entity=entity)
+
+        telegram.iter_dialogs = dialogs
+
+        async def run_sync():
+            async with await psycopg.AsyncConnection.connect(TEST_DB, autocommit=True) as db:
+                cursor = await db.execute("""
+                    select id, false, generation, telegram_invite, telegram_channel_id
+                    from music.channels where id = %s
+                    """, (self.channel,))
+                return await sync_channels(telegram, Mock(), await cursor.fetchall(), db=db)
+
+        with patch("scripts.sync_library.sync_library", new_callable=AsyncMock) as publish:
+            telegram.return_value = object()
+            self.assertEqual(asyncio.run(run_sync()), [self.channel])
+            publish.assert_not_awaited()
+            telegram.return_value = ChatInviteAlready(chat=entity)
+            self.assertEqual(asyncio.run(run_sync()), [])
+            self.assertEqual(telegram.await_args.args[0].hash, invite)
+            self.assertIs(publish.await_args.kwargs["entity"], entity)
+            telegram.reset_mock()
+            self.assertEqual(asyncio.run(run_sync()), [])
+            telegram.assert_not_awaited()
+            self.assertIs(publish.await_args.kwargs["entity"], entity)
+
+        self.as_user(admin_token)
+        self.assertNotIn(invite, self.request("GET", "/api/admin", 200).text)
+        self.as_user(owner_token)
+        self.request("POST", "/api/channels", 409, {"invite": invite})
+        self.request("PATCH", "/api/channels/" + self.channel, 404, {"visibility": "public"})
+        media = f"/api/media/stream/10?channel={self.channel}"
+        self.request("GET", media, 307)
+        catalog = self.request("GET", "/api/catalog", 200).json()
+        self.assertEqual(catalog["channels"][0]["title"], "Private playlist")
+        self.assertTrue(catalog["channels"][0]["invite_only"])
+        self.assertNotIn(invite, json.dumps(catalog))
+        for token in (None, fan_token, admin_token):
+            self.as_user(token)
+            self.assertNotIn(self.channel, self.request("GET", "/api/catalog", 200).text)
+            self.request("GET", media, 404)
 
     def test_privacy_tracking_recovery_and_deletion(self):
         owner, owner_token = self.sign_up("owner")

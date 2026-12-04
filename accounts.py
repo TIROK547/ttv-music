@@ -6,14 +6,14 @@ import logging
 import os
 import secrets
 from typing import Annotated, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from psycopg import AsyncConnection, OperationalError
 from psycopg.types.json import Jsonb
 from psycopg_pool import PoolTimeout
-from pydantic import BaseModel, EmailStr, Field, StringConstraints
+from pydantic import BaseModel, EmailStr, Field, StringConstraints, model_validator
 
 COOKIE = "ttv_session"
 SESSION_SECONDS = 30 * 86400
@@ -29,6 +29,8 @@ ChannelId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_]{1,64}$")]
 Visibility = Literal["public", "private"]
 DisplayName = Annotated[str, StringConstraints(strip_whitespace=True, max_length=60)]
 Token = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_-]{43}$")]
+TelegramInvite = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,100}$")]
+INVITE_ONLY = "(telegram_invite_digest is not null)"
 
 
 class UsernameInput(BaseModel):
@@ -64,7 +66,14 @@ class ProfileInput(BaseModel):
 
 
 class ChannelRequest(BaseModel):
-    id: ChannelId
+    id: ChannelId | None = None
+    invite: TelegramInvite | None = None
+
+    @model_validator(mode="after")
+    def one_channel_source(self):
+        if (self.id is None) == (self.invite is None):
+            raise ValueError("Provide one channel username or invite.")
+        return self
 
 
 class ChannelVisibility(BaseModel):
@@ -278,8 +287,9 @@ async def account(request: Request, db: DB):
         "favorites": [r["key"] for r in await rows(db, """
             select channel_id || ':' || track_id as key from music.favorites where user_id = %s
             """, (user_id,))],
-        "channels": await rows(db, """
-            select id, title, status, visibility, tier from music.channels where owner_id = %s order by id
+        "channels": await rows(db, f"""
+            select id, title, status, visibility, tier, {INVITE_ONLY} as invite_only
+            from music.channels where owner_id = %s order by id
             """, (user_id,)),
     }
 
@@ -429,10 +439,16 @@ async def reset(body: ResetPassword, request: Request, db: DB):
 @api.post("/channels", status_code=201)
 async def request_channel(body: ChannelRequest, user: User, db: DB):
     # A finished request can be removed by its owner before requesting again.
-    added = await one(db, """
-        insert into music.channels (id, owner_id) values (%s, %s)
-        on conflict (id) do nothing returning id
-        """, (body.id, user["id"]))
+    async with db.transaction():
+        channel = body.id or f"private_{uuid4().hex}"
+        added = await one(db, """
+            insert into music.channels (id, owner_id, visibility, telegram_invite, telegram_invite_digest)
+            values (%s, %s, %s, %s, %s)
+            on conflict do nothing returning id
+            """, (channel, user["id"], "private" if body.invite else "public",
+                  body.invite, bytes.fromhex(digest(body.invite)) if body.invite else None))
+        if added and body.invite:
+            await db.execute("insert into music.follows (user_id, channel_id) values (%s, %s)", (user["id"], channel))
     if not added:
         raise HTTPException(409, "This channel is already on the site or has been requested.")
     return added
@@ -440,10 +456,11 @@ async def request_channel(body: ChannelRequest, user: User, db: DB):
 
 @api.patch("/channels/{channel}")
 async def set_visibility(channel: ChannelId, body: ChannelVisibility, user: User, db: DB):
-    updated = await one(db, """
+    updated = await one(db, f"""
         update music.channels set visibility = %s where id = %s and owner_id = %s and status = 'approved'
+        and (%s = 'private' or not {INVITE_ONLY})
         returning id
-        """, (body.visibility, channel, user["id"]))
+        """, (body.visibility, channel, user["id"], body.visibility))
     if not updated:
         raise HTTPException(404, "Approved channel not found.")
     return updated
@@ -543,8 +560,9 @@ async def save_listening(session_id: Annotated[str, StringConstraints(pattern=r"
 async def admin_data(_admin: Admin, db: DB):
     return {
         "users": await rows(db, "select id, username, display_name, is_admin from music.users order by username"),
-        "channels": await rows(db, """
-            select id, title, owner_id, status, visibility, tier from music.channels order by status, id
+        "channels": await rows(db, f"""
+            select id, title, owner_id, status, visibility, tier, {INVITE_ONLY} as invite_only, telegram_invite
+            from music.channels order by (status = 'pending') desc, status, id
             """),
     }
 
@@ -572,6 +590,14 @@ async def admin_save_channel(channel: ChannelId, body: ChannelEdit, request: Req
     async with db.transaction():
         if body.owner_id and not await one(db, "select id from music.users where id = %s for key share", (body.owner_id,)):
             raise HTTPException(404, "Owner not found.")
+        if request.method == "PATCH":
+            current = await one(db, f"""
+                select owner_id, {INVITE_ONLY} as invite_only from music.channels where id = %s for update
+                """, (channel,))
+            if not current:
+                raise HTTPException(404, "Channel not found.")
+            if current["invite_only"] and (body.visibility != "private" or body.owner_id != current["owner_id"]):
+                raise HTTPException(400, "Invite-only channels stay private to the requesting account.")
         fields = (body.title, body.owner_id, body.status, body.visibility, body.tier, channel)
         if request.method == "POST":
             if not await one(db, """

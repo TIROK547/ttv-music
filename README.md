@@ -1,6 +1,6 @@
 # TTV Music
 
-A Vercel-ready version of [TT Music](https://github.com/TIROK547/tt-music) for playing music posted in a public Telegram channels.
+A Vercel-ready version of [TT Music](https://github.com/TIROK547/tt-music) for playing music from Telegram channels.
 It includes a searchable player, public Explore playlists, optional accounts, and ZIP downloads for featured channels.
 
 - **Player:** FastAPI on Vercel and plain HTML, CSS, and JavaScript. In account mode, Supabase Postgres stores the channel catalog and account data, and a private S3 bucket serves audio, covers, and ZIPs through short-lived signed URLs.
@@ -38,7 +38,9 @@ It includes a searchable player, public Explore playlists, optional accounts, an
    Reload the app and open **Admin**. Add existing Telegram channels or approve requests, assign an owner, and select **Normal** or **Featured**. Run the GitHub sync workflow to publish the first playlists; new approvals and tier changes are picked up on the next successful sync.
 5. To enable optional password recovery, set `RESEND_API_KEY` and `RECOVERY_FROM` (an address on your verified Resend domain) in the app environment. Users add and verify their address in **Settings → Security**. Username/password sign-up works without any mail configuration.
 
-To request a channel, sign in and open **Profile → Your channels**. Enter the channel’s public Telegram username or its `t.me/username` link. The request shows **Awaiting review** in both Profile and **Admin → Channels**. In Admin, set the status to **Approved** and save. Tracks appear after the sync job successfully imports them. You can run **Sync Telegram library** manually in GitHub Actions.
+To request a channel, sign in and open **Profile → Your channels**. Paste a public Telegram username, a `t.me/username` link, or an invite link such as `t.me/+…`. The request shows **Awaiting review** in both Profile and **Admin → Channels**. In Admin, set the status to **Approved** and save. Tracks appear after the sync job successfully imports them. You can run **Sync Telegram library** manually in GitHub Actions.
+
+For private Telegram channels, the Telegram account used to create `TG_SESSION` must already be a channel member. Check that the requester should have access before approving. The imported playlist is visible only to the requesting TTV Music account. Keep the invite valid until the first sync resolves it. The worker then saves the Telegram channel ID and clears the invite from the request. Before deploying invite support, apply the `private_channel_invites` migration.
 
 For an existing deployment, add the old channels in Admin and run a sync into the private bucket before switching production to Supabase. If old copies were publicly accessible, remove or secure the old public objects and invalidate any CDN cache before relying on channel privacy. The managed sync does not modify the old bucket. An owner's visibility change or account deletion takes effect immediately for new app requests; already issued media URLs expire within five minutes, and deleted channels' storage objects are purged by the next successful sync. Making a channel private on TTV Music does not change its visibility on Telegram.
 

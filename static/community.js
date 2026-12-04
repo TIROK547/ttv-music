@@ -136,7 +136,7 @@ async function loadTop() {
   }
 }
 
-const channelTitle = (item) => item.title || "@" + item.id;
+const channelTitle = (item) => item.title || channelIdentity(item);
 let feedLimit = 12, feedOrder = [];
 
 function avatar(item, size = "") {
@@ -213,7 +213,7 @@ function renderExplore() {
     if (!status && missingChannels.includes(channel.id)) status = "This playlist is waiting for a successful sync.";
     if (!status && !tracks.length) status = "There are no tracks in this playlist yet.";
     content.innerHTML = `<div class="channel-hero">${avatar(channel, "lg")}
-        <div><strong>@${channel.id}</strong>
+        <div>${channel.invite_only ? "" : `<strong>${esc(channelIdentity(channel))}</strong>`}
         <small>${channel.visibility === "private" ? "Private" : "Public"} · ${tracks.length} ${tracks.length === 1 ? "track" : "tracks"}${channel.tier === "featured" ? " · Featured" : ""}</small></div>
         ${followButton(channel)}
       </div>
@@ -444,16 +444,16 @@ function renderAccount() {
       <button class="btn" type="button" data-logout>Sign out</button>
     </section>
     <section class="settings-section"><h2>Your channels</h2>
-      <p>Use your channel’s public @username or t.me link. After approval you can make its playlist private on TTV Music.</p>
+      <p>Paste a public Telegram username or an invite link. Invite-only playlists are visible only to your account.</p>
       <form class="fields" data-account-action="request">
-        <label>Public Telegram username or link<input id="channel-request" name="channel" placeholder="@channel or t.me/channel" maxlength="130" required autocapitalize="none" spellcheck="false" aria-describedby="channel-request-status"></label>${submit("Request channel")}
+        <label>Telegram username or invite link<input id="channel-request" name="channel" placeholder="@channel or t.me/+…" maxlength="130" required autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="channel-request-status"></label>${submit("Request channel")}
       </form>
       <p id="channel-request-status" role="status"></p>
       <ul class="collection-list">${ownedChannels.map((item) => `<li><div class="collection-main"><span>
-        ${item.status === "approved" ? `<a href="#explore/${item.id}"><strong dir="auto">${esc(item.title || "@" + item.id)}</strong></a>` : `<strong>@${item.id}</strong>`}
+        ${item.status === "approved" ? `<a href="#explore/${item.id}"><strong dir="auto">${esc(channelTitle(item))}</strong></a>` : `<strong dir="auto">${esc(channelTitle(item))}</strong>`}
         <small>${item.status === "pending" ? "Awaiting review" : item.status === "rejected" ? "Request declined" : `${item.visibility === "private" ? "Private" : "Public"} · ${item.tier === "featured" ? "Featured" : "Normal"}`}</small></span></div>
         <div class="collection-actions">
-          ${item.status === "approved" ? `<button type="button" class="btn" data-channel-visibility="${item.visibility === "private" ? "public" : "private"}" data-channel="${item.id}">Make ${item.visibility === "private" ? "public" : "private"}</button>` : ""}
+          ${item.status === "approved" && !item.invite_only ? `<button type="button" class="btn" data-channel-visibility="${item.visibility === "private" ? "public" : "private"}" data-channel="${item.id}">Make ${item.visibility === "private" ? "public" : "private"}</button>` : ""}
           <button type="button" class="btn" data-remove-channel="${item.id}">Remove</button>
         </div></li>`).join("")}</ul>
     </section>`;
@@ -484,13 +484,14 @@ function renderSecurity() {
       </details>`;
 }
 
-function parseChannel(input) {
-  const id = input.trim().replace(/^(?:https?:\/\/)?(?:www\.)?t\.me\//i, "").replace(/^@|\/$/g, "").toLowerCase();
-  if (/^(?:\+|joinchat\/)/.test(id)) {
-    throw new Error("This is an invite link. Use the channel’s public @username or t.me/username link. If the channel is private, give it a public username in Telegram first.");
-  }
-  if (!/^[a-z0-9_]{1,64}$/.test(id)) throw new Error("Enter a public Telegram username or t.me/username link.");
-  return id;
+function parseChannel(input, allowInvite = false) {
+  const text = input.trim();
+  const invite = text.match(/^(?:https?:\/\/)?(?:www\.)?t\.me\/(?:\+|joinchat\/)([A-Za-z0-9_-]{1,100})\/?$/i);
+  if (allowInvite && invite) return { invite: invite[1] };
+  const id = text.replace(/^(?:https?:\/\/)?(?:www\.)?t\.me\//i, "").replace(/^@|\/$/g, "").toLowerCase();
+  if (/^[a-z0-9_]{1,64}$/.test(id)) return { id };
+  throw new Error(allowInvite ? "Enter a Telegram @username, public channel link, or invite link."
+    : "Enter a public Telegram username or t.me/username link.");
 }
 
 async function updateCommunity() {
@@ -509,10 +510,10 @@ async function submitAccount(event) {
   const fields = Object.fromEntries(new FormData(form));
   const button = event.submitter || form.querySelector("[type=submit]");
   if (action === "delete" && !confirm("Permanently delete your account and its channels?")) return;
-  let channelId;
+  let channelRequest;
   if (action === "request") {
     try {
-      channelId = parseChannel(fields.channel);
+      channelRequest = parseChannel(fields.channel, true);
     } catch (error) {
       form.elements.channel.setAttribute("aria-invalid", "true");
       setStatus(status, error.message, true);
@@ -524,7 +525,7 @@ async function submitAccount(event) {
   try {
     let message;
     if (action === "request") {
-      await communityApi("/channels", "POST", { id: channelId });
+      await communityApi("/channels", "POST", channelRequest);
       message = "Channel requested.";
     } else if (action === "profile") {
       await communityApi("/account/profile", "PATCH", fields);
@@ -610,7 +611,7 @@ async function handleAccountClick({ target }) {
     setStatus("#account-status", "");
     return;
   }
-  if (removeChannel && !confirm(`Permanently remove @${removeChannel} from TTV Music?`)) return;
+  if (removeChannel && !confirm(`Permanently remove ${channelTitle(ownedChannels.find((item) => item.id === removeChannel) ?? { id: removeChannel })} from TTV Music?`)) return;
   const status = button.hasAttribute("data-logout") ? "#account-status" : "#channel-request-status";
   button.disabled = true;
   try {
@@ -638,16 +639,20 @@ async function handleAccountClick({ target }) {
 $("#account-content").onclick = $("#profile-controls").onclick = handleAccountClick;
 
 function adminChannelForm(channel, users) {
-  const { id = "", title = "", status = "approved", tier = "normal", visibility = "public", owner_id: owner = null } = channel;
+  const { id = "", title = "", status = "approved", tier = "normal", visibility = "public", owner_id: owner = null,
+    invite_only: inviteOnly, telegram_invite: invite } = channel;
   const options = (name, values, current) => `<label>${name[0].toUpperCase() + name.slice(1)}<select name="${name}">${values.map((value) =>
     `<option value="${value}" ${value === current ? "selected" : ""}>${value[0].toUpperCase() + value.slice(1)}</option>`).join("")}</select></label>`;
   return `<form class="fields admin-fields" data-admin-channel="${id}">
     ${id ? "" : '<label>Public Telegram username or link<input name="channel" required maxlength="130"></label>'}
     <label>Title override<input name="title" value="${esc(title)}" maxlength="100"></label>
-    <label>Owner<select name="owner_id"><option value="">Site-owned</option>${users.map((user) =>
-      `<option value="${user.id}" ${user.id === owner ? "selected" : ""}>@${user.username}</option>`).join("")}</select></label>
+    ${inviteOnly ? `<input type="hidden" name="owner_id" value="${owner}"><input type="hidden" name="visibility" value="private">
+      <p>Only the requester can listen. The sync account must already be a channel member.
+      ${invite ? `<a href="https://t.me/+${encodeURIComponent(invite)}" target="_blank" rel="noopener noreferrer">Open Telegram invite</a>` : ""}</p>`
+      : `<label>Owner<select name="owner_id"><option value="">Site-owned</option>${users.map((user) =>
+        `<option value="${user.id}" ${user.id === owner ? "selected" : ""}>@${user.username}</option>`).join("")}</select></label>
+      ${options("visibility", ["public", "private"], visibility)}`}
     ${options("status", ["pending", "approved", "rejected"], status)}
-    ${options("visibility", ["public", "private"], visibility)}
     ${options("tier", ["normal", "featured"], tier)}
     <div class="collection-actions">${submit(id ? "Save channel" : "Add channel")}
       ${id ? `<button type="button" class="btn" data-admin-remove-channel="${id}">Remove</button>` : ""}</div></form>`;
@@ -668,7 +673,7 @@ async function renderAdmin() {
     const { users, channels } = data;
     const names = new Map(users.map((user) => [user.id, "@" + user.username]));
     $("#admin-channels").innerHTML = `<details><summary>Add a channel</summary>${adminChannelForm({}, users)}</details>` + channels.map((channel) =>
-      `<details><summary>@${channel.id} · ${channel.status === "pending" ? "Awaiting review" : channel.status} · ${esc(names.get(channel.owner_id) || "Site-owned")}</summary>
+      `<details><summary>${esc(channel.invite_only ? channelTitle(channel) : channelIdentity(channel))} · ${channel.status === "pending" ? "Awaiting review" : channel.status} · ${esc(names.get(channel.owner_id) || "Site-owned")}</summary>
       ${adminChannelForm(channel, users)}</details>`).join("");
     $("#admin-users").innerHTML = users.map((user) => `<details><summary>@${user.username}${user.is_admin ? " · Admin" : ""}</summary>
       <form class="fields" data-admin-user="${user.id}"><label>Display name<input name="display_name" value="${esc(user.display_name)}" maxlength="60"></label>
@@ -689,7 +694,7 @@ $("#page-admin").onsubmit = async (event) => {
     if (form.dataset.adminUser) {
       await communityApi(`/admin/users/${form.dataset.adminUser}`, "PUT", fields);
     } else {
-      const id = form.dataset.adminChannel || parseChannel(fields.channel);
+      const id = form.dataset.adminChannel || parseChannel(fields.channel).id;
       delete fields.channel;
       await communityApi(`/admin/channels/${id}`, form.dataset.adminChannel ? "PATCH" : "POST", { ...fields, owner_id: fields.owner_id || null });
     }

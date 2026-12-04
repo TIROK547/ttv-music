@@ -23,7 +23,7 @@ from pydantic import AnyHttpUrl
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
-from accounts import RECOVERY, api, database, follow_state, one, optional_user, rows
+from accounts import INVITE_ONLY, RECOVERY, api, database, follow_state, one, optional_user, rows
 from library import ChannelTrack, Library, PublishedTrack
 from lyrics import find_lyrics
 from storage import PrivateMedia, channel_prefix
@@ -226,8 +226,8 @@ def unavailable() -> HTTPException:
     )
 
 
-VISIBLE_CHANNELS = """
-    select id, generation, title, visibility, tier from music.channels
+VISIBLE_CHANNELS = f"""
+    select id, generation, title, visibility, tier, {INVITE_ONLY} as invite_only from music.channels
     where status = 'approved' and (visibility = 'public' or owner_id = %s)
     """
 account_connection = asynccontextmanager(database)
