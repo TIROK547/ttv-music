@@ -14,13 +14,15 @@
     <script>
       window.__CFG={{CONFIG}};
       try {
-        const theme = JSON.parse(localStorage.getItem("tw_theme"));
-        if (["terminal", "spotify", "cyberpunk", "study", "arcade", "minecraft", "omarchy", "windows11", "vicecity"].includes(theme)) {
+        let theme = JSON.parse(localStorage.getItem("tw_theme"));
+        if (theme === "system" || !theme) theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        if (["dark", "light", "terminal", "spotify", "cyberpunk", "study", "arcade", "minecraft", "omarchy", "windows11", "vicecity"].includes(theme)) {
           document.documentElement.dataset.theme = theme;
         }
       } catch {}
     </script>
     <script src="/static/app.js?v={{V}}" data-version="{{V}}" defer></script>
+    <script src="/static/community.js?v={{V}}" defer></script>
   </head>
   <body>
     <canvas id="bg" aria-hidden="true"></canvas>
@@ -29,8 +31,10 @@
         <a class="brand" href="#library"><img class="brand-icon" src="/static/icon.svg" width="46" height="46" alt=""><span class="brand-name">{{SITE_NAME}}</span></a>
         <nav class="navigation" aria-label="Main">
           <a href="#library" aria-current="page"><span data-ic="library"></span>Library</a>
+          <a href="#explore"><span data-ic="explore"></span>Explore</a>
           <a href="#profile"><span data-ic="profile"></span>Profile</a>
           <a href="#settings"><span data-ic="settings"></span>Settings</a>
+          <a href="#admin" id="admin-nav" hidden><span data-ic="admin"></span>Admin</a>
         </nav>
         <div class="channel-rail">
           <h2>Channels</h2>
@@ -60,6 +64,7 @@
               <label class="search"><span data-ic="search"></span>
                 <input id="q" type="search" placeholder="Search tracks, artists, or channels" autocomplete="off" aria-label="Search tracks, artists, or channels">
               </label>
+              <select id="channel-filter" aria-label="Show channel" hidden></select>
               <select id="sort" aria-label="Sort tracks">
                 <option value="new">Newest</option>
                 <option value="old">Oldest</option>
@@ -74,6 +79,7 @@
             <ul id="list" aria-label="Tracks"></ul>
             <p id="st" role="status">Loading tracks…</p>
             <button type="button" class="btn" id="retry" hidden>Retry</button>
+            <a class="btn" id="library-explore" href="#explore" hidden>Explore channels</a>
           </section>
 
           <section class="now-panel" aria-labelledby="now-title">
@@ -92,7 +98,12 @@
               <div class="now-track-info">
                 <h3 id="ttl" dir="auto">Nothing playing</h3>
                 <p id="art" dir="auto">Choose a track from the library.</p>
-                <p id="src"></p>
+                <div class="src-row"><p id="src"></p>
+                  <span class="follow-now" id="follow-now" hidden>
+                    <button type="button" class="chip" id="follow-toggle"></button>
+                    <span id="follow-confirm" hidden>Unfollow? <button type="button" class="chip" id="follow-yes">Yes</button><button type="button" class="chip" id="follow-no">No</button></span>
+                  </span>
+                </div>
               </div>
               <section id="lyrics-panel" class="lyrics-panel" aria-label="Lyrics" hidden>
                 <p id="lyrics-status" role="status"></p>
@@ -104,15 +115,33 @@
           </section>
         </div>
 
-        <section class="subpage" id="page-profile" aria-labelledby="profile-title" hidden>
+        <section class="subpage" id="page-explore" aria-labelledby="explore-title" hidden>
           <header class="page-head"><div>
-            <h1 id="profile-title" tabindex="-1">Listening profile</h1>
-            <p>Playback history is saved in this browser.</p>
+            <a href="#explore" id="explore-back" hidden>← All channels</a>
+            <h1 id="explore-title" tabindex="-1">Explore</h1>
+            <nav class="settings-tabs" id="explore-tabs" aria-label="Explore sections">
+              <a href="#explore">Channels</a><a href="#explore/top" id="explore-top-tab">Top played</a>
+            </nav>
+            <p id="explore-intro">Find public Telegram playlists and follow the channels you want in your library.</p>
           </div></header>
+          <p id="explore-status" role="status"></p>
+          <div id="explore-content"></div>
+        </section>
+
+        <section class="subpage" id="page-profile" aria-labelledby="profile-title" hidden>
+          <header class="page-head profile-header">
+            <span class="profile-initial" id="profile-initial" aria-hidden="true">G</span>
+            <div><h1 id="profile-title" tabindex="-1">Guest profile</h1>
+              <p id="profile-identity">Listening on this device</p>
+              <p id="profile-storage"></p>
+            </div>
+            <a href="#account" id="profile-account" class="btn" hidden>Account settings</a>
+          </header>
           <dl class="profile-totals">
             <div><dt>This session</dt><dd id="session-time">0:00</dd></div>
             <div><dt>Total listening time</dt><dd id="total-time">0:00</dd></div>
-            <div><dt>Tracks played</dt><dd id="total-tracks">0</dd></div>
+            <div><dt>Track plays</dt><dd id="total-tracks">0</dd></div>
+            <div><dt>Listening streak</dt><dd id="listening-streak">0 days</dd></div>
           </dl>
           <div class="profile-charts">
             <section aria-labelledby="week-title">
@@ -125,6 +154,16 @@
               <ol class="top-tracks" id="top-tracks"></ol>
             </section>
           </div>
+          <div class="profile-charts profile-details">
+            <section aria-labelledby="recent-title">
+              <h2 id="recent-title">Recently played</h2>
+              <ul class="collection-list" id="recent-tracks"></ul>
+            </section>
+            <section aria-labelledby="insights-title">
+              <h2 id="insights-title">Your rotation</h2>
+              <dl class="profile-insights" id="profile-insights"></dl>
+            </section>
+          </div>
           <section class="session-history" aria-labelledby="sessions-title">
             <h2 id="sessions-title">Listening sessions</h2>
             <p id="sessions-empty">Your sessions will appear here after you play music.</p>
@@ -133,10 +172,25 @@
         </section>
 
         <section class="subpage" id="page-settings" aria-labelledby="settings-title" hidden>
-          <header class="page-head"><div><h1 id="settings-title" tabindex="-1">Settings</h1></div></header>
+          <header class="page-head"><div><h1 id="settings-title" tabindex="-1">Settings</h1><p>Customize your player, playlist, and storage.</p></div></header>
+          <nav class="settings-tabs" aria-label="Settings sections">
+            <button type="button" aria-pressed="true" data-setting="appearance">Appearance</button>
+            <button type="button" aria-pressed="false" data-setting="playback">Playback</button>
+            <button type="button" aria-pressed="false" data-setting="playlist">Playlist</button>
+            <button type="button" aria-pressed="false" data-setting="storage">Storage</button>
+            <a href="#account" id="settings-account" hidden>Account</a>
+          </nav>
+          <div data-settings-panel="appearance">
           <section class="settings-section" aria-labelledby="theme-title">
             <h2 id="theme-title">Theme</h2>
             <div class="seg" role="group" aria-labelledby="theme-title">
+              <button data-th="dark" aria-pressed="false"><i></i>Dark</button>
+              <button data-th="light" aria-pressed="false"><i></i>Light</button>
+              <button data-th="system" aria-pressed="false"><i></i>System</button>
+            </div>
+            <details class="extra-themes">
+              <summary>Extra themes</summary>
+              <div class="seg" role="group" aria-label="Extra themes">
               <button data-th="terminal" aria-pressed="false"><i></i>Terminal</button>
               <button data-th="spotify" aria-pressed="false"><i></i>Spotify</button>
               <button data-th="cyberpunk" aria-pressed="false"><i></i>Cyberpunk</button>
@@ -146,8 +200,11 @@
               <button data-th="omarchy" aria-pressed="false"><i></i>Omarchy</button>
               <button data-th="windows11" aria-pressed="false"><i></i>Windows 11</button>
               <button data-th="vicecity" aria-pressed="false"><i></i>Vice City</button>
-            </div>
+              </div>
+            </details>
           </section>
+          </div>
+          <div data-settings-panel="playback" hidden>
           <section class="settings-section" aria-labelledby="playback-title">
             <h2 id="playback-title">Playback</h2>
             <div class="playback-setting">
@@ -189,6 +246,8 @@
               <p id="crossfade-note" hidden>Crossfade is unavailable in this browser.</p>
             </div>
           </section>
+          </div>
+          <div data-settings-panel="storage" hidden>
           <section class="settings-section" aria-labelledby="offline-title">
             <h2 id="offline-title">Offline storage</h2>
             <div class="playback-setting">
@@ -204,24 +263,47 @@
                 <option value="Infinity">No limit</option>
               </select>
               <p id="cache-hint">Audio is saved as you listen. Lowering the limit removes the least-played audio first. Browser storage limits still apply.</p>
-              <p id="cache-status" role="status" hidden></p>
+               <p id="cache-status" role="status" hidden></p>
+            </div>
+            <div class="playback-setting">
+              <button type="button" class="btn" id="clear-cache">Clear cache</button>
+              <p>Remove saved audio, lyrics, and library copies from this device. Your settings and listening history are kept.</p>
+              <p id="clear-cache-status" role="status" hidden></p>
             </div>
           </section>
+          </div>
+          <div data-settings-panel="playlist" hidden>
           <section class="settings-section" aria-labelledby="channels-title">
-            <h2 id="channels-title">Telegram channels</h2>
-            <p id="channel-hint">Choose one or more channels to show in your library.</p>
+            <h2 id="channels-title">Playlist channels</h2>
+            <p id="channel-hint">Choose which followed channels are included in your library.</p>
             <div id="channel-options" role="group" aria-labelledby="channels-title" aria-describedby="channel-hint"></div>
             <p id="channel-note" role="status"></p>
+            <a class="btn" href="#explore">Find channels in Explore</a>
           </section>
           <section class="settings-section" aria-labelledby="archive-title">
-            <h2 id="archive-title">Channel downloads</h2>
+            <h2 id="archive-title">Featured channel downloads</h2>
             <ul id="archive-links" aria-labelledby="archive-title"></ul>
-            <p id="archive-empty" hidden>No channels are available to download.</p>
+            <p id="archive-empty" hidden>No featured channels have a ZIP ready yet.</p>
           </section>
-          <section class="settings-section" aria-labelledby="request-title">
-            <h2 id="request-title">Request a channel</h2>
-            <p>Include the public Telegram channel link in your email.</p>
-            <a class="btn" href="mailto:dev@tirok.ir?subject=Telegram%20music%20channel%20request&amp;body=Public%20channel%20link%3A%20">Email dev@tirok.ir</a>
+          </div>
+        </section>
+
+        <section class="subpage" id="page-account" aria-labelledby="account-title" hidden>
+          <header class="page-head"><div><h1 id="account-title" tabindex="-1">Account</h1><p id="account-intro">Keep using the player as a guest, or sign in to sync your library and listening history.</p></div></header>
+          <p id="account-status" role="status"></p>
+          <div id="account-content" class="account-content"></div>
+        </section>
+
+        <section class="subpage" id="page-admin" aria-labelledby="admin-title" hidden>
+          <header class="page-head"><div><h1 id="admin-title" tabindex="-1">Admin</h1><p>Review channel requests and manage the site's users and playlists.</p></div></header>
+          <p id="admin-status" role="status"></p>
+          <section class="settings-section" aria-labelledby="admin-channels-title">
+            <h2 id="admin-channels-title">Channels</h2>
+            <div id="admin-channels"></div>
+          </section>
+          <section class="settings-section" aria-labelledby="admin-users-title">
+            <h2 id="admin-users-title">Users</h2>
+            <div id="admin-users"></div>
           </section>
         </section>
 

@@ -1,10 +1,13 @@
 import unittest
 from datetime import UTC, datetime
-from unittest.mock import Mock, call
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock, call, patch
 
 from botocore.exceptions import ReadTimeoutError
+from telethon.tl.types import Channel
 
-from scripts.sync_library import S3Bucket, StoredObject
+from library import Library
+from scripts.sync_library import S3Bucket, StoredObject, sync_library
 
 
 class ListObjectsTest(unittest.TestCase):
@@ -51,3 +54,31 @@ class ListObjectsTest(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, "did not advance"):
             self.bucket.list_objects(self.prefix)
+
+
+class ArchiveTest(unittest.IsolatedAsyncioTestCase):
+    async def test_only_featured_channels_build_archives(self):
+        tg = Mock()
+        storage = Mock()
+        name = "playlist"
+        entity = Mock(spec=Channel)
+        entity.title = "Playlist"
+        tg.get_entity = AsyncMock(return_value=entity)
+
+        async def no_tracks(*args, **kwargs):
+            for track in ():
+                yield track
+
+        tg.iter_messages = no_tracks
+        old_zip = f"ttv-music/{name}/archives/old/playlist.zip"
+        storage.list_objects.return_value = {old_zip: Mock()}
+        storage.url.side_effect = lambda key: f"https://storage.example/music/{key}"
+        zip_url = "https://storage.example/music/playlist.zip"
+        with patch("scripts.sync_library.publish_archive", return_value=zip_url) as build:
+            await sync_library(tg, storage, name, Path("."), featured=False)
+            build.assert_not_called()
+            storage.delete_objects.assert_called_once_with([old_zip])
+            self.assertIsNone(Library.model_validate_json(storage.upload_bytes.call_args.args[1]).archive_url)
+            await sync_library(tg, storage, name, Path("."), featured=True)
+            build.assert_called_once()
+            self.assertEqual(str(Library.model_validate_json(storage.upload_bytes.call_args.args[1]).archive_url), zip_url)

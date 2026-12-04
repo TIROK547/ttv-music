@@ -16,18 +16,25 @@ import qrcode
 from qrcode.image.pure import PyPNGImage
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import AnyHttpUrl
+from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
 
+from accounts import RECOVERY, api, database, follow_state, one, optional_user, rows
 from library import ChannelTrack, Library, PublishedTrack
 from lyrics import find_lyrics
+from storage import PrivateMedia, channel_prefix
 
 LIBRARY_URL = os.getenv("LIBRARY_URL", "").strip()
+DATABASE_URL = os.getenv("SUPABASE_DB_URL", "").strip()
 CHANNELS = tuple(dict.fromkeys(
     part.strip().lstrip("@").lower()
     for part in os.getenv("CHANNELS", "").split(",") if part.strip()
 ))
+FEATURED_CHANNELS = {part.strip().lstrip("@").lower() for part in os.getenv("FEATURED_CHANNELS", "").split(",") if part.strip()}
 if any(not re.fullmatch(r"[a-z0-9_]+", channel) for channel in CHANNELS):
     raise ValueError("CHANNELS must contain Telegram channel usernames")
 
@@ -46,19 +53,19 @@ def configured_libraries() -> tuple[dict[str | None, str], str]:
     }, legacy
 
 
-LIBRARY_URLS, LEGACY_CHANNEL = configured_libraries()
+LIBRARY_URLS, LEGACY_CHANNEL = ({}, "") if DATABASE_URL else configured_libraries()
 SITE_NAME = os.getenv("SITE_NAME", "").strip()
 if not SITE_NAME or SITE_NAME.casefold() == "tirok music":
     SITE_NAME = "TTV Music"
-DEFAULT_THEME = os.getenv("DEFAULT_THEME", "terminal").strip().lower()
-if DEFAULT_THEME not in ("terminal", "spotify", "cyberpunk", "study", "arcade", "minecraft", "omarchy", "windows11", "vicecity"):
-    DEFAULT_THEME = "terminal"
+DEFAULT_THEME = os.getenv("DEFAULT_THEME", "system").strip().lower()
+if DEFAULT_THEME not in ("dark", "light", "system", "terminal", "spotify", "cyberpunk", "study", "arcade", "minecraft", "omarchy", "windows11", "vicecity"):
+    DEFAULT_THEME = "system"
 FOOTER_TEXT = os.getenv("FOOTER_TEXT", "").strip()
 FOOTER_LINKS = os.getenv("FOOTER_LINKS", "")  # "Label|https://url,Label 2|https://url2"
 BASE = Path(__file__).resolve().parent
 PAGE = (BASE / "templates" / "index.html").read_text(encoding="utf-8")
 ASSET_VERSION = hashlib.sha256(
-    PAGE.encode() + b"".join((BASE / "static" / name).read_bytes() for name in ("style.css", "app.js", "sw.js"))
+    PAGE.encode() + b"".join((BASE / "static" / name).read_bytes() for name in ("style.css", "app.js", "community.js", "sw.js"))
 ).hexdigest()[:12]
 MAX_USERS = max(0, int(os.getenv("MAX_USERS_PER_HOUR", "20")))
 ON_VERCEL = os.getenv("VERCEL") == "1"
@@ -76,10 +83,11 @@ def parse_links(raw: str) -> list[dict]:
 
 
 class LibraryCache:
-    def __init__(self, client: httpx.AsyncClient, url: str, channel: str | None):
+    def __init__(self, client: httpx.AsyncClient, url: str, channel: str | None, media=None):
         self.client = client
         self.url = url
         self.channel = channel
+        self.media = media
         self.current: Library | None = None
         self.refresh_at = 0.0
         self.expires_at = 0.0
@@ -89,7 +97,7 @@ class LibraryCache:
         async with self.lock:
             if time.monotonic() >= self.refresh_at:
                 try:
-                    response = await self.client.get(self.url)
+                    response = await self.client.get(self.media.signed(self.url) if self.media else self.url)
                     response.raise_for_status()
                     library = Library.model_validate_json(response.content)
                     if self.channel is not None and library.channel != self.channel:
@@ -111,12 +119,21 @@ class LibraryCache:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    pool = AsyncConnectionPool(DATABASE_URL, open=False, min_size=0, max_size=5, timeout=5,
+                               kwargs={"row_factory": dict_row, "autocommit": True, "prepare_threshold": None}) if DATABASE_URL else None
+    app.state.db = pool
+    app.state.media = PrivateMedia() if pool else None
     async with httpx.AsyncClient(timeout=5) as client:
         app.state.http = client
         app.state.libraries = {
             channel: LibraryCache(client, url, channel) for channel, url in LIBRARY_URLS.items()
         }
-        yield
+        if pool:
+            async with pool:
+                yield
+            app.state.media.client.close()
+        else:
+            yield
 
 
 # ---- visitor limit: at most MAX_USERS distinct IPs active within the last hour ----
@@ -177,6 +194,22 @@ class UserLimit:
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
 app.add_middleware(UserLimit)
+app.include_router(api)
+
+
+@app.middleware("http")
+async def cache_policy(request, call_next):
+    response = await call_next(request)
+    if DATABASE_URL and request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(_request, error):
+    return JSONResponse({"detail": [
+        {key: issue[key] for key in ("loc", "msg", "type")} for issue in error.errors()
+    ]}, status_code=422)
 
 
 def unavailable() -> HTTPException:
@@ -187,7 +220,36 @@ def unavailable() -> HTTPException:
     )
 
 
+VISIBLE_CHANNELS = """
+    select id, generation, title, visibility, tier from music.channels
+    where status = 'approved' and (visibility = 'public' or owner_id = %s)
+    """
+account_connection = asynccontextmanager(database)
+
+
+def managed_cache(request, row):
+    channel = row["id"]
+    key = channel_prefix(channel, row["generation"]) + "/index.json"
+    caches = request.app.state.libraries
+    if channel not in caches or caches[channel].url != key:
+        caches[channel] = LibraryCache(request.app.state.http, key, channel, request.app.state.media)
+    return caches[channel]
+
+
 async def get_library(request: Request, channel: str | None) -> Library:
+    if DATABASE_URL:
+        async with account_connection(request) as db:
+            user = await optional_user(request, db) if request.url.path.startswith("/api/media/") else None
+            channel_row = await one(db, VISIBLE_CHANNELS + " and (%s::text is null or id = %s) order by id limit 1",
+                                    (user["id"] if user else None, channel, channel))
+        if not channel_row:
+            raise HTTPException(404, "unknown channel")
+        request.state.channel = channel_row
+        library = await managed_cache(request, channel_row).get()
+        if library is None:
+            raise unavailable()
+        return library
+
     caches = request.app.state.libraries
     if not caches:
         raise unavailable()
@@ -211,6 +273,7 @@ async def get_track(request: Request, tid: int, channel: str | None) -> Publishe
 
 
 @app.get("/api/share-qr/{tid}")
+@app.get("/api/media/share-qr/{tid}")
 async def share_qr(request: Request, tid: int, channel: str):
     await get_track(request, tid, channel)
     link = request.base_url.include_query_params(track=f"{channel}:{tid}")
@@ -221,6 +284,7 @@ async def share_qr(request: Request, tid: int, channel: str):
 
 
 @app.get("/api/lyrics/{tid}")
+@app.get("/api/media/lyrics/{tid}")
 async def track_lyrics(
     request: Request, response: Response, tid: int, channel: str,
     duration: float = Query(0, ge=0, le=86400),
@@ -242,6 +306,10 @@ async def track_lyrics(
 async def list_tracks(request: Request, response: Response, channel: str | None = None):
     if channel is not None:
         libraries = [await get_library(request, channel)]
+    elif DATABASE_URL:
+        async with account_connection(request) as db:
+            catalog = await rows(db, VISIBLE_CHANNELS + " order by id", (None,))
+        libraries = await load_catalog(request, catalog, response)
     else:
         results = await asyncio.gather(*(cache.get() for cache in request.app.state.libraries.values()))
         libraries = [library for library in results if library is not None]
@@ -251,6 +319,10 @@ async def list_tracks(request: Request, response: Response, channel: str | None 
         if missing:
             response.headers["X-Unavailable-Channels"] = ",".join(missing)
     response.headers["Cache-Control"] = "no-store"
+    return tracks_from(libraries)
+
+
+def tracks_from(libraries):
     items = [
         {**track.model_dump(), "channel": library.channel}
         for library in libraries for track in library.tracks.values()
@@ -258,9 +330,43 @@ async def list_tracks(request: Request, response: Response, channel: str | None 
     return sorted(items, key=lambda track: track["date"], reverse=True)
 
 
-def media_redirect(url: AnyHttpUrl, *, download: bool = False) -> RedirectResponse:
+async def load_catalog(request, catalog, response):
+    results = await asyncio.gather(*(managed_cache(request, row).get() for row in catalog))
+    missing = []
+    for row, library in zip(catalog, results):
+        row.pop("generation")
+        row["title"] = row["title"] or (library.channel_title if library else "")
+        row["archive"] = bool(library and library.archive_url and row["tier"] == "featured")
+        if library is None:
+            missing.append(row["id"])
+    if missing:
+        response.headers["X-Unavailable-Channels"] = ",".join(missing)
+    return [library for library in results if library is not None]
+
+
+@app.get("/api/catalog")
+async def list_catalog(request: Request, response: Response):
+    async with account_connection(request) as db:
+        user = await optional_user(request, db)
+        user_id = user["id"] if user else None
+        catalog = await rows(db, VISIBLE_CHANNELS + " order by tier, id", (user_id,))
+        follows = await follow_state(db, user_id) if user_id else []
+    libraries = await load_catalog(request, catalog, response)
+    return {"channels": catalog, "tracks": [ChannelTrack.model_validate(track) for track in tracks_from(libraries)],
+            "listener": str(user_id) if user_id else None, "follows": follows}
+
+
+def media_redirect(request: Request, url: AnyHttpUrl, *, download: bool = False) -> RedirectResponse:
     destination = str(url)
-    if download and (url.host or "").endswith(".blob.vercel-storage.com"):
+    if DATABASE_URL:
+        row = request.state.channel
+        storage = request.app.state.media
+        try:
+            key = storage.key(url, channel_prefix(row["id"], row["generation"]))
+        except ValueError as error:
+            raise unavailable() from error
+        destination = storage.signed(key, request.method)
+    elif download and (url.host or "").endswith(".blob.vercel-storage.com"):
         # Older indexes still point to Blob, which sets Content-Disposition through this query parameter.
         destination = str(httpx.URL(destination).copy_set_param("download", "1"))
     # A temporary redirect preserves the browser's Range header for playback.
@@ -269,43 +375,53 @@ def media_redirect(url: AnyHttpUrl, *, download: bool = False) -> RedirectRespon
 
 @app.head("/api/stream/{tid}", include_in_schema=False)
 @app.get("/api/stream/{tid}")
+@app.api_route("/api/media/stream/{tid}", methods=["GET", "HEAD"])
 async def stream(request: Request, tid: int, channel: str | None = None):
     track = await get_track(request, tid, channel)
-    return media_redirect(track.audio_url)
+    return media_redirect(request, track.audio_url)
 
 
 @app.head("/api/download/{tid}", include_in_schema=False)
 @app.get("/api/download/{tid}")
+@app.api_route("/api/media/download/{tid}", methods=["GET", "HEAD"])
 async def download(request: Request, tid: int, channel: str | None = None):
     track = await get_track(request, tid, channel)
-    return media_redirect(track.audio_url, download=True)
+    return media_redirect(request, track.audio_url, download=True)
 
 
 @app.head("/api/cover/{tid}", include_in_schema=False)
 @app.get("/api/cover/{tid}")
+@app.api_route("/api/media/cover/{tid}", methods=["GET", "HEAD"])
 async def cover(request: Request, tid: int, channel: str | None = None):
     track = await get_track(request, tid, channel)
     if track.cover_url is None:
         raise HTTPException(404, "no cover for this track")
-    return media_redirect(track.cover_url)
+    return media_redirect(request, track.cover_url)
 
 
 @app.head("/api/download-all", include_in_schema=False)
 @app.get("/api/download-all")
+@app.api_route("/api/media/download-all", methods=["GET", "HEAD"])
 async def download_all(request: Request, channel: str | None = None):
     library = await get_library(request, channel)
-    return media_redirect(library.archive_url, download=True)
+    if not library.archive_url or (DATABASE_URL and request.state.channel["tier"] != "featured"):
+        raise HTTPException(404, "no archive for this channel")
+    return media_redirect(request, library.archive_url, download=True)
 
 
 @app.get("/", include_in_schema=False)
 async def index(request: Request):
-    channels = [{"id": name, "title": ""} for name in CHANNELS]
-    legacy = LEGACY_CHANNEL
-    if not CHANNELS and LIBRARY_URL:
+    channels = [] if DATABASE_URL else [
+        {"id": name, "title": "", "archive": name in FEATURED_CHANNELS, "tier": "featured" if name in FEATURED_CHANNELS else "normal"}
+        for name in CHANNELS
+    ]
+    legacy = LEGACY_CHANNEL or (CHANNELS[0] if DATABASE_URL and CHANNELS else "")
+    if not DATABASE_URL and not CHANNELS and LIBRARY_URL:
         library = await request.app.state.libraries[None].get()
         if library:
             legacy = library.channel
-            channels = [{"id": legacy, "title": library.channel_title}]
+            channels = [{"id": legacy, "title": library.channel_title, "archive": bool(library.archive_url),
+                         "tier": "featured" if library.archive_url else "normal"}]
     cfg = {
         "name": SITE_NAME,
         "channels": channels,
@@ -313,6 +429,8 @@ async def index(request: Request):
         "theme": DEFAULT_THEME,
         "footerText": FOOTER_TEXT,
         "footerLinks": parse_links(FOOTER_LINKS),
+        "accounts": bool(DATABASE_URL),
+        "recovery": bool(DATABASE_URL and RECOVERY),
     }
     page = (
         PAGE.replace("{{SITE_NAME}}", html.escape(SITE_NAME))

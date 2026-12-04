@@ -26,4 +26,4 @@ class Library(BaseModel):
     channel: str = Field(pattern=r"^[a-z0-9_]+$")
     channel_title: str
     tracks: dict[int, PublishedTrack]
-    archive_url: AnyHttpUrl
+    archive_url: AnyHttpUrl | None = None

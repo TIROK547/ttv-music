@@ -1,0 +1,35 @@
+import os
+from urllib.parse import quote, unquote
+
+import boto3
+from botocore.config import Config
+
+
+def channel_prefix(channel, generation):
+    return f"ttv-music/{channel}/{generation}"
+
+
+class PrivateMedia:
+    def __init__(self):
+        endpoint = os.environ["S3_ENDPOINT_URL"].rstrip("/")
+        self.bucket = os.environ["S3_BUCKET"]
+        self.base_url = f"{endpoint}/{self.bucket}/"
+        self.client = boto3.client(
+            "s3", endpoint_url=endpoint,
+            region_name=os.getenv("S3_REGION") or "ir",
+            aws_access_key_id=os.environ["S3_ACCESS_KEY_ID"],
+            aws_secret_access_key=os.environ["S3_SECRET_ACCESS_KEY"],
+            config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+        )
+
+    def signed(self, key, method="GET"):
+        return self.client.generate_presigned_url(
+            "head_object" if method == "HEAD" else "get_object",
+            Params={"Bucket": self.bucket, "Key": key}, ExpiresIn=300,
+        )
+
+    def key(self, url, prefix):
+        base = self.base_url + quote(prefix) + "/"
+        if not str(url).startswith(base):
+            raise ValueError("Published media must be inside the channel's storage prefix")
+        return unquote(str(url).removeprefix(self.base_url))
