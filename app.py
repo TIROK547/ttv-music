@@ -58,7 +58,10 @@ FOOTER_LINKS = os.getenv("FOOTER_LINKS", "")  # "Label|https://url,Label 2|https
 BASE = Path(__file__).resolve().parent
 PAGE = (BASE / "templates" / "index.html").read_text(encoding="utf-8")
 ASSET_VERSION = hashlib.sha256(
-    PAGE.encode() + b"".join((BASE / "static" / name).read_bytes() for name in ("style.css", "app.js", "sw.js"))
+    PAGE.encode() + b"".join(
+        (BASE / "static" / name).read_bytes()
+        for name in ("style.css", "app.js", "sw.js", "icon.svg", "icon.png")
+    )
 ).hexdigest()[:12]
 MAX_USERS = max(0, int(os.getenv("MAX_USERS_PER_HOUR", "20")))
 ON_VERCEL = os.getenv("VERCEL") == "1"
