@@ -311,7 +311,7 @@ function selectSettings(name) {
   for (const panel of $$("[data-settings-panel]")) panel.hidden = panel.dataset.settingsPanel !== name;
 }
 
-$(".settings-tabs").onclick = ({ target }) => { if (target.dataset.setting) selectSettings(target.dataset.setting); };
+$("[aria-label=\"Settings sections\"]").onclick = ({ target }) => { if (target.dataset.setting) selectSettings(target.dataset.setting); };
 $(".channel-rail > a").onclick = () => selectSettings("playlist");
 
 const passwordField = (label, name = "password", autocomplete = "current-password") =>
