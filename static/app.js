@@ -74,6 +74,7 @@ const IC = {
   heart: [
     "M12 21s-8-5.5-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 10c0 5.5-8 11-8 11z",
   ],
+  lyrics: ["M4 6h16M4 12h10M4 18h14"],
   viz: ["M5 20V10M10 20V4M15 20v-8M20 20V8"],
   expand: ["M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"],
   minimize: ["m5 9 7 7 7-7"],
@@ -428,6 +429,7 @@ function deck(t) {
   }
   $("#du").textContent = durationLabel(au.duration > 0 && Number.isFinite(au.duration) ? au.duration : durationOf(t));
   $("#src").innerHTML = channelLink(t.channel, false);
+  $("#np-download").href = mediaUrl("download", t.id);
   updateNowFollow();
   markExplore?.();
   document.title = t.title + " · " + CFG.name;
@@ -889,8 +891,8 @@ const dockExpand = $("#dock-expand");
 const playerMotionPreference = matchMedia("(prefers-reduced-motion: reduce)");
 const fullPlayerClip = "inset(0% 0% 0% 0% round 0px)";
 let fullPlayerOpener, playerOrigin, playerAnimation = null, playerClosing = false;
-const playerViewButton = $("#player-view-toggle");
-const playerViewOptions = $("#player-view-options");
+const lyricsButton = $("#lyrics-button");
+const focusButton = $("#focus-button");
 const lyricsToggle = $("#lyrics-toggle");
 const focusToggle = $("#focus-toggle");
 const lyricsPanel = $("#lyrics-panel");
@@ -993,7 +995,8 @@ function toggleAllLyrics() {
 lyricsList.ondblclick = toggleAllLyrics;
 
 async function refreshLyrics() {
-  playerViewButton.disabled = !currentTrack;
+  lyricsButton.disabled = focusButton.disabled = !currentTrack;
+  lyricsButton.setAttribute("aria-pressed", lyricsToggle.checked);
   $("#player-share").disabled = !currentTrack;
   const visible = Boolean(currentTrack && lyricsToggle.checked && fullPlayer.open);
   fullPlayer.classList.toggle("show-lyrics", visible);
@@ -1048,15 +1051,14 @@ async function refreshLyrics() {
   }
 }
 
-function setPlayerViewOpen(open) {
-  playerViewOptions.hidden = !open;
-  playerViewButton.setAttribute("aria-expanded", String(open));
-}
-
-playerViewButton.onclick = () => setPlayerViewOpen(playerViewOptions.hidden);
-playerViewButton.parentElement.addEventListener("focusout", (event) => {
-  if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setPlayerViewOpen(false);
-});
+lyricsButton.onclick = () => {
+  lyricsToggle.checked = !lyricsToggle.checked;
+  refreshLyrics();
+};
+focusButton.onclick = () => {
+  focusToggle.checked = !focusToggle.checked;
+  focusToggle.onchange();
+};
 lyricsToggle.onchange = refreshLyrics;
 
 function hideFocusControls() {
@@ -1066,7 +1068,6 @@ function hideFocusControls() {
   if (document.activeElement?.closest("#full-player .dialog-head, #full-player #deck")) {
     fullPlayer.focus({ preventScroll: true });
   }
-  setPlayerViewOpen(false);
 }
 
 function revealFocusControls() {
@@ -1078,6 +1079,7 @@ function revealFocusControls() {
 
 function leaveFocus() {
   focusToggle.checked = false;
+  focusButton.setAttribute("aria-pressed", "false");
   fullPlayer.classList.remove("focus-mode");
   hideFocusControls();
   if (ownsFullscreen && document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -1086,6 +1088,7 @@ function leaveFocus() {
 
 focusToggle.onchange = async () => {
   if (!focusToggle.checked) return leaveFocus();
+  focusButton.setAttribute("aria-pressed", "true");
   fullPlayer.classList.add("focus-mode");
   revealFocusControls();
   if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
@@ -1100,7 +1103,6 @@ document.addEventListener("fullscreenchange", () => {
   if (ownsFullscreen && !document.fullscreenElement) leaveFocus();
 });
 fullPlayer.addEventListener("click", (event) => {
-  if (!event.target.closest(".player-view")) setPlayerViewOpen(false);
   revealFocusControls();
 });
 fullPlayer.addEventListener("input", revealFocusControls);
@@ -1151,11 +1153,9 @@ function minimizeFullPlayer(event) {
 }
 
 fullPlayer.addEventListener("cancel", (event) => {
-  if (playerViewOptions.hidden && !focusToggle.checked) return minimizeFullPlayer(event);
+  if (!focusToggle.checked) return minimizeFullPlayer(event);
   event.preventDefault();
-  if (playerViewOptions.hidden) return leaveFocus();
-  setPlayerViewOpen(false);
-  playerViewButton.focus();
+  leaveFocus();
   revealFocusControls();
 });
 fullPlayer.querySelector("form").addEventListener("submit", minimizeFullPlayer);
@@ -1163,7 +1163,6 @@ fullPlayer.querySelector("form").addEventListener("submit", minimizeFullPlayer);
 fullPlayer.addEventListener("close", () => {
   if (fullPlayer.open) return;
   leaveFocus();
-  setPlayerViewOpen(false);
   refreshLyrics();
   playerAnimation?.cancel();
   playerAnimation = null;

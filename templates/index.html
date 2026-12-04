@@ -107,6 +107,10 @@
                     <span id="follow-confirm" hidden>Unfollow? <button type="button" class="chip" id="follow-yes">Yes</button><button type="button" class="chip" id="follow-no">No</button></span>
                   </span>
                 </div>
+                <div class="np-actions">
+                  <a class="chip" id="np-download" href="#" download><span data-ic="dl"></span>Download</a>
+                  <button type="button" class="chip" id="player-share" aria-haspopup="dialog" disabled><span data-ic="share"></span>Share</button>
+                </div>
               </div>
               <section id="lyrics-panel" class="lyrics-panel" aria-label="Lyrics" hidden>
                 <p id="lyrics-status" role="status"></p>
@@ -346,18 +350,14 @@
     </section>
     <dialog id="full-player" aria-labelledby="full-player-title">
       <div class="full-player-content">
-        <header class="dialog-head">
-          <h2 id="full-player-title">Music player</h2>
+        <header class="dialog-head player-bar">
+          <form method="dialog"><button class="ib round" aria-label="Minimize full-screen player" autofocus><span data-ic="minimize"></span></button></form>
+          <h2 id="full-player-title">Now playing</h2>
           <div class="player-header-actions">
-            <button type="button" class="btn" id="player-share" aria-haspopup="dialog" disabled><span data-ic="share"></span>Share</button>
-            <div class="player-view">
-              <button type="button" class="btn" id="player-view-toggle" aria-expanded="false" aria-controls="player-view-options" disabled>Lyrics / Focus<span data-ic="minimize"></span></button>
-              <div id="player-view-options" role="group" aria-label="Player view" hidden>
-                <label><input type="checkbox" id="lyrics-toggle" aria-controls="lyrics-panel" autocomplete="off"> Lyrics</label>
-                <label><input type="checkbox" id="focus-toggle" autocomplete="off"> Focus</label>
-              </div>
-            </div>
-            <form method="dialog"><button class="btn" aria-label="Minimize full-screen player" autofocus><span data-ic="minimize"></span><span class="player-minimize-label">Minimize</span></button></form>
+            <button type="button" class="ib round" id="lyrics-button" aria-label="Lyrics" aria-pressed="false" aria-controls="lyrics-panel" disabled><span data-ic="lyrics"></span></button>
+            <button type="button" class="ib round" id="focus-button" aria-label="Focus mode" aria-pressed="false" disabled><span data-ic="expand"></span></button>
+            <input type="checkbox" id="lyrics-toggle" hidden autocomplete="off">
+            <input type="checkbox" id="focus-toggle" hidden autocomplete="off">
           </div>
         </header>
       </div>
