@@ -116,14 +116,14 @@
         </div>
 
         <section class="subpage" id="page-explore" aria-labelledby="explore-title" hidden>
-          <header class="page-head"><div>
-            <a href="#explore" id="explore-back" hidden>← All channels</a>
+          <header class="page-head explore-head">
+            <a href="#explore" id="explore-back" hidden>← Explore</a>
             <h1 id="explore-title" tabindex="-1">Explore</h1>
-            <nav class="settings-tabs" id="explore-tabs" aria-label="Explore sections">
-              <a href="#explore">Channels</a><a href="#explore/top" id="explore-top-tab">Top played</a>
-            </nav>
-            <p id="explore-intro">Find public Telegram playlists and follow the channels you want in your library.</p>
-          </div></header>
+            <p id="explore-intro"></p>
+          </header>
+          <label class="search explore-search" id="explore-search"><span data-ic="search"></span>
+            <input id="explore-q" type="search" placeholder="Search channels" autocomplete="off" aria-label="Search all channels">
+          </label>
           <p id="explore-status" role="status"></p>
           <div id="explore-content"></div>
         </section>

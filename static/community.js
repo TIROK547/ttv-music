@@ -134,73 +134,122 @@ async function loadTop() {
   }
 }
 
-function renderTop() {
-  const content = $("#explore-content");
-  const tracks = (topPlays || []).map(({ key }) => byId(key)).filter(Boolean);
-  $("#explore-title").textContent = "Explore";
-  $("#explore-intro").textContent = "The most played tracks across all public channels.";
-  content.innerHTML = `<ul class="collection-list explore-tracks" aria-label="Top played">${tracks.map((track, index) => `<li>
-    <button class="track-play" type="button" data-top-play="${esc(track.id)}" aria-label="Play ${esc(track.title)}">
-      <span class="rank">${index + 1}</span>${thumbnail(track)}<span><strong dir="auto">${esc(track.title)}</strong><small dir="auto">${esc(track.artist || "Unknown artist")} · @${esc(track.channel)}</small></span>
-    </button><span class="track-time">${durationLabel(durationOf(track))}</span></li>`).join("")}</ul>`;
-  setStatus("#explore-status", topPlays === undefined || lastTrackList === undefined ? "Loading…" : tracks.length ? "" : "Nothing has been played enough yet. Check back soon.");
+const channelTitle = (item) => item.title || "@" + item.id;
+let feedLimit = 12, feedOrder = [];
+
+function avatar(item, size = "") {
+  const preview = T.find((track) => track.channel === item.id && track.cover);
+  const initial = ([...channelTitle(item).replace(/^@/, "")][0] || "?").toUpperCase();
+  return `<span class="avatar ${size}" aria-hidden="true">${preview ? `<img loading="lazy" src="${coverUrl(preview)}" alt="">` : ""}<b>${esc(initial)}</b></span>`;
+}
+
+function followButton({ id }) {
+  const on = follows.has(id);
+  return `<button class="follow-btn" type="button" data-follow="${id}" aria-pressed="${on}" aria-label="${on ? "Unfollow" : "Follow"} @${id}">${on ? "Following" : "Follow"}</button>`;
+}
+
+function feedTracks(publicIds) {
+  const plays = new Map((topPlays || []).map(({ key, plays: count }, index) => [key, [index, count]]));
+  const ranked = T.filter((track) => publicIds.has(track.channel)).sort((a, b) => {
+    const left = plays.get(a.id), right = plays.get(b.id);
+    if (left && right) return left[0] - right[0];
+    return left ? -1 : right ? 1 : b.date.localeCompare(a.date);
+  });
+  // Alternate channels so one prolific playlist doesn't fill the feed.
+  const queues = new Map();
+  for (const track of ranked) queues.set(track.channel, [...(queues.get(track.channel) || []), track]);
+  const mixed = [];
+  while (mixed.length < ranked.length) {
+    for (const queue of queues.values()) if (queue.length) mixed.push(queue.shift());
+  }
+  return { mixed, plays };
+}
+
+function postHtml(track, item, plays) {
+  const count = plays.get(track.id)?.[1];
+  const liked = favs.has(track.id);
+  return `<article class="post" data-post="${esc(track.id)}">
+    <header class="post-head">
+      <a class="post-who" href="#explore/${item.id}">${avatar(item)}<span><strong dir="auto">${esc(channelTitle(item))}</strong><small>@${item.id}${item.tier === "featured" ? " · Featured" : ""}</small></span></a>
+      ${followButton(item)}
+    </header>
+    <button class="post-cover" type="button" data-feed-play="${esc(track.id)}" aria-label="Play ${esc(track.title)}">
+      <img loading="lazy" src="${coverSrc(track)}" alt="">
+      <span class="post-play">${ic("play")}</span>
+    </button>
+    <div class="post-actions">
+      <button class="ib" type="button" data-feed-fav="${esc(track.id)}" aria-pressed="${liked}" aria-label="Favorite ${esc(track.title)}">${ic("heart", liked)}</button>
+      <button class="ib" type="button" data-feed-more="${esc(track.id)}" aria-label="More actions for ${esc(track.title)}" aria-haspopup="dialog" aria-controls="track-menu">${ic("more")}</button>
+      <span class="post-time">${durationLabel(durationOf(track))}${count ? ` · ${count} ${count === 1 ? "play" : "plays"}` : ""}</span>
+    </div>
+    <p class="post-title" dir="auto"><strong>${esc(track.title)}</strong> <span>${esc(track.artist || "Unknown artist")}</span></p>
+  </article>`;
 }
 
 function renderExplore() {
   if ($("#page-explore").hidden) return;
   const requested = location.hash.split("/", 2)[1];
-  for (const tab of $$("#explore-tabs a")) tab.toggleAttribute("aria-current", tab.hash === "#explore" ? requested !== "top" : requested === "top");
-  for (const tab of $$("#explore-tabs a")) if (tab.hasAttribute("aria-current")) tab.setAttribute("aria-current", "true");
-  $("#explore-tabs").hidden = Boolean(requested && requested !== "top");
-  $("#explore-top-tab").hidden = !CFG.accounts;
-  if (requested === "top") {
-    $("#explore-back").hidden = true;
-    if (topPlays === undefined) void loadTop();
-    return renderTop();
-  }
   const channel = requested && channelInfo.get(requested);
+  const publicChannels = [...channelInfo.values()].filter((item) => item.visibility !== "private");
+  const publicIds = new Set(publicChannels.map((item) => item.id));
   const content = $("#explore-content");
+  const query = $("#explore-q").value.trim().toLowerCase().replace(/^@/, "");
+  const loaded = lastTrackList !== undefined;
+  let status = loadError || (loaded ? "" : "Loading channels…");
   $("#explore-back").hidden = !requested;
-  $("#explore-title").textContent = channel ? (channel.title || "@" + channel.id) : "Explore";
-  $("#explore-intro").textContent = channel ? `@${channel.id} · ${channel.visibility === "private" ? "Private playlist" : "Public playlist"}`
-    : "Find public Telegram playlists and follow the channels you want in your library.";
-  let status = loadError || (lastTrackList === undefined ? "Loading channels…" : "");
-  if (requested && !channel) {
-    content.replaceChildren();
-    setStatus("#explore-status", status || "This playlist is unavailable.");
-    return;
-  }
-  const cards = [...channelInfo.values()].filter((item) => item.visibility !== "private")
-    .sort((a, b) => (b.tier === "featured") - (a.tier === "featured"));
-  if (channel) {
+  $("#explore-search").hidden = Boolean(requested);
+  $("#explore-title").textContent = channel ? channelTitle(channel) : "Explore";
+  $("#explore-intro").textContent = "";
+  if (CFG.accounts && topPlays === undefined) void loadTop();
+
+  if (requested) {
+    if (!channel) {
+      content.replaceChildren();
+      return setStatus("#explore-status", status || "This playlist is unavailable.");
+    }
     const tracks = T.filter((track) => track.channel === channel.id);
     if (!status && missingChannels.includes(channel.id)) status = "This playlist is waiting for a successful sync.";
-    content.innerHTML = `<div class="collection-actions">${followButton(channel)}
-      ${channel.archive ? `<a class="btn" href="${mediaBase}/download-all?channel=${channel.id}" download>${ic("dl")}Download ZIP</a>` : ""}</div>
-      <ul class="collection-list explore-tracks" aria-label="Playlist tracks">${tracks.map((track) => `<li>
-        <button class="track-play" type="button" data-explore-play="${track.id}" aria-label="Play ${esc(track.title)}">
+    if (!status && !tracks.length) status = "There are no tracks in this playlist yet.";
+    content.innerHTML = `<div class="channel-hero">${avatar(channel, "lg")}
+        <div><strong>@${channel.id}</strong>
+        <small>${channel.visibility === "private" ? "Private" : "Public"} · ${tracks.length} ${tracks.length === 1 ? "track" : "tracks"}${channel.tier === "featured" ? " · Featured" : ""}</small></div>
+        ${followButton(channel)}
+      </div>
+      ${channel.archive ? `<a class="text-link" href="${mediaBase}/download-all?channel=${channel.id}" download>${ic("dl")}Download ZIP</a>` : ""}
+      <ul class="collection-list" aria-label="Playlist tracks">${tracks.map((track) => `<li>
+        <button class="track-play" type="button" data-explore-play="${esc(track.id)}" aria-label="Play ${esc(track.title)}">
           ${thumbnail(track)}<span><strong dir="auto">${esc(track.title)}</strong><small dir="auto">${esc(track.artist || "Unknown artist")}</small></span>
         </button><span class="track-time">${durationLabel(durationOf(track))}</span></li>`).join("")}</ul>`;
-    if (!status && !tracks.length) status = "There are no tracks in this playlist yet.";
-  } else {
-    const counts = new Map();
-    const previews = new Map();
-    for (const track of T) {
-      counts.set(track.channel, (counts.get(track.channel) || 0) + 1);
-      if (!previews.has(track.channel) && track.cover) previews.set(track.channel, track);
-    }
-    content.innerHTML = `<ul class="collection-list" aria-label="Public channels">${cards.map((item) => {
-      const preview = previews.get(item.id);
-      const count = counts.get(item.id) || 0;
-      return `<li><a class="collection-main" href="#explore/${item.id}">
-        ${preview ? thumbnail(preview) : `<span class="th" aria-hidden="true">${ic("telegram")}</span>`}
-        <span><strong dir="auto">${esc(item.title || "@" + item.id)}</strong><small>@${item.id} · ${count} ${count === 1 ? "track" : "tracks"}${item.tier === "featured" ? " · Featured" : ""}</small></span>
-        </a>${followButton(item)}</li>`;
-    }).join("")}</ul>`;
-    if (!status && !cards.length) status = "No public channels have been added yet.";
+    return setStatus("#explore-status", status);
   }
+
+  if (query) {
+    const matches = publicChannels.filter((item) => `${item.title} ${item.id}`.toLowerCase().includes(query));
+    const counts = new Map();
+    for (const track of T) counts.set(track.channel, (counts.get(track.channel) || 0) + 1);
+    content.innerHTML = `<ul class="collection-list results" aria-label="Channel results">${matches.map((item) => {
+      const count = counts.get(item.id) || 0;
+      return `<li><a class="collection-main" href="#explore/${item.id}">${avatar(item)}
+        <span><strong dir="auto">${esc(channelTitle(item))}</strong><small>@${item.id} · ${count} ${count === 1 ? "track" : "tracks"}${item.tier === "featured" ? " · Featured" : ""}</small></span></a>
+        ${followButton(item)}</li>`;
+    }).join("")}</ul>`;
+    return setStatus("#explore-status", status || (matches.length ? "" : `No channels match “${$("#explore-q").value.trim()}”.`));
+  }
+
+  const { mixed, plays } = feedTracks(publicIds);
+  const shown = mixed.slice(0, feedLimit);
+  feedOrder = mixed.map((track) => track.id);
+  const featured = publicChannels.slice().sort((a, b) => (b.tier === "featured") - (a.tier === "featured"));
+  content.innerHTML = `${featured.length ? `<nav class="stories" aria-label="Channels">${featured.map((item) =>
+      `<a class="story${follows.has(item.id) ? " followed" : ""}" href="#explore/${item.id}">${avatar(item, "lg")}<span dir="auto">${esc(channelTitle(item))}</span></a>`).join("")}</nav>` : ""}
+    <div class="feed">${shown.map((track) => postHtml(track, channelInfo.get(track.channel), plays)).join("")}</div>
+    ${mixed.length > shown.length ? '<button type="button" class="btn feed-more" data-feed-more-posts>Show more</button>' : ""}`;
+  if (!status && !publicChannels.length) status = "No public channels have been added yet.";
+  else if (!status && !mixed.length) status = "Nothing to play here yet. Check back after the next sync.";
   setStatus("#explore-status", status);
 }
+
+$("#explore-q").oninput = () => { feedLimit = 12; renderExplore(); };
 
 function setFollow(id, enabled, listener) {
   if (enabled) follows.set(id, true);
@@ -210,7 +259,12 @@ function setFollow(id, enabled, listener) {
   showChannelOptions();
   updateChannelLinks();
   render();
-  renderExplore();
+  for (const button of $$(`[data-follow="${id}"]`)) {
+    button.textContent = enabled ? "Following" : "Follow";
+    button.setAttribute("aria-pressed", enabled);
+    button.setAttribute("aria-label", `${enabled ? "Unfollow" : "Follow"} @${id}`);
+  }
+  for (const story of $$(`.story[href="#explore/${id}"]`)) story.classList.toggle("followed", enabled);
 }
 
 function updateNowFollow() {
@@ -266,11 +320,6 @@ async function changeFollow(id, enabled, button) {
   }
 }
 
-function followButton({ id }) {
-  return `<button class="btn" type="button" data-follow="${id}" aria-pressed="${follows.has(id)}" aria-label="Follow @${id}">
-    ${follows.has(id) ? "Following" : "Follow"}</button>`;
-}
-
 async function switchFollow(button) {
   const id = button.dataset.follow;
   const listener = account?.id;
@@ -289,21 +338,36 @@ async function switchFollow(button) {
   }
 }
 
-$("#explore-content").onclick = ({ target }) => {
+$("#explore-content").onclick = async ({ target }) => {
   const follow = target.closest("[data-follow]");
   if (follow) return switchFollow(follow);
+  const more = target.closest("[data-feed-more-posts]");
+  if (more) { feedLimit += 12; return renderExplore(); }
+  const feed = target.closest("[data-feed-play]");
+  if (feed) {
+    const id = feed.dataset.feedPlay;
+    if (isActiveTrack(id)) return toggle();
+    playlistChannel = null;
+    playlistTracks = feedOrder.slice();
+    return play(id);
+  }
+  const favorite = target.closest("[data-feed-fav]");
+  if (favorite) {
+    await toggleFav(favorite.dataset.feedFav);
+    const on = favs.has(favorite.dataset.feedFav);
+    favorite.setAttribute("aria-pressed", on);
+    favorite.innerHTML = ic("heart", on);
+    return;
+  }
+  const menu = target.closest("[data-feed-more]");
+  if (menu) return openTrackMenu(byId(menu.dataset.feedMore), menu);
   const button = target.closest("[data-explore-play]");
   if (button) {
     const id = button.dataset.explorePlay;
+    if (isActiveTrack(id)) return toggle();
     playlistChannel = byId(id)?.channel || null;
     playlistTracks = null;
     play(id);
-  }
-  const top = target.closest("[data-top-play]");
-  if (top) {
-    playlistChannel = null;
-    playlistTracks = topPlays.map(({ key }) => key).filter((key) => byId(key));
-    play(top.dataset.topPlay);
   }
 };
 
@@ -321,7 +385,7 @@ $(".channel-rail > a").onclick = () => selectSettings("playlist");
 const passwordField = (label, name = "password", autocomplete = "current-password") =>
   `<label>${label}<input type="password" name="${name}" autocomplete="${autocomplete}" required minlength="8" maxlength="128"></label>`;
 const usernameField = `<label>Username<input name="username" autocomplete="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_]+" autocapitalize="none" spellcheck="false"></label>`;
-const submit = (text) => `<button class="btn" type="submit">${text}</button>`;
+const submit = (text) => `<button class="btn primary" type="submit">${text}</button>`;
 const accountParams = () => new URLSearchParams(location.hash.split("?", 2)[1]);
 
 function renderAccount() {
@@ -389,7 +453,7 @@ function renderAccount() {
         <form class="fields" data-account-action="email">
           ${CFG.recovery ? '<label>New recovery email<input type="email" name="email" autocomplete="email"></label>' : ""}
           ${passwordField("Current password")}
-          <div class="collection-actions">${CFG.recovery ? '<button class="btn" type="submit" value="verify">Send verification link</button>' : ""}
+          <div class="collection-actions">${CFG.recovery ? '<button class="btn primary" type="submit" value="verify">Send verification link</button>' : ""}
           ${account.email ? '<button class="btn" type="submit" value="remove">Remove email</button>' : ""}</div>
         </form></details>` : ""}
       <button class="btn" type="button" data-logout>Sign out</button>
