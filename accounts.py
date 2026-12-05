@@ -16,6 +16,8 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import PoolTimeout
 from pydantic import BaseModel, EmailStr, Field, StringConstraints, model_validator
 
+from avatars import avatar_response, read_avatar
+
 COOKIE = "ttv_session"
 SESSION_SECONDS = 30 * 86400
 SITE_URL = os.getenv("SITE_URL", "").rstrip("/")
@@ -142,7 +144,8 @@ async def optional_user(request, db):
     if not token or len(token) != 43:
         return None
     return await one(db, """
-        select u.* from music.users u join music.sessions s on s.user_id = u.id
+        select u.id, u.username, u.password_hash, u.display_name, u.email, u.is_admin, u.created_at, u.avatar_revision
+        from music.users u join music.sessions s on s.user_id = u.id
         where s.token_hash = %s and s.expires_at > now()
         """, (digest(token),))
 
@@ -223,7 +226,7 @@ async def limit(request, db, action, maximum, subject=None):
 
 
 def profile(user):
-    return {key: user[key] for key in ("id", "username", "display_name", "email", "is_admin", "created_at")}
+    return {key: user[key] for key in ("id", "username", "display_name", "email", "is_admin", "created_at", "avatar_revision")}
 
 
 async def follow_state(db, user_id):
@@ -291,7 +294,7 @@ async def account(request: Request, db: DB):
             select channel_id || ':' || track_id as key from music.favorites where user_id = %s
             """, (user_id,))],
         "channels": await rows(db, f"""
-            select id, title, status, visibility, tier, {INVITE_ONLY} as invite_only
+            select id, title, status, visibility, tier, avatar_revision, {INVITE_ONLY} as invite_only
             from music.channels where owner_id = %s order by id
             """, (user_id,)),
     }
@@ -300,6 +303,22 @@ async def account(request: Request, db: DB):
 @api.patch("/account/profile")
 async def edit_profile(body: ProfileInput, user: User, db: DB):
     await db.execute("update music.users set display_name = %s where id = %s", (body.display_name, user["id"]))
+    return {"ok": True}
+
+
+@api.api_route("/account/avatar", methods=["GET", "HEAD"])
+async def profile_avatar(request: Request, user: User, db: DB):
+    row = await one(db, "select avatar_image from music.users where id = %s", (user["id"],))
+    if not row or row["avatar_image"] is None:
+        raise HTTPException(404, "No profile photo.")
+    return avatar_response(row["avatar_image"], request.method)
+
+
+@api.api_route("/account/avatar", methods=["PUT", "DELETE"])
+async def set_profile_avatar(request: Request, user: User, db: DB):
+    await limit(request, db, "avatar", 20, user["id"])
+    image = await read_avatar(request) if request.method == "PUT" else None
+    await db.execute("update music.users set avatar_image = %s where id = %s", (image, user["id"]))
     return {"ok": True}
 
 
@@ -481,6 +500,19 @@ async def set_visibility(channel: ChannelId, body: ChannelVisibility, user: User
     if not updated:
         raise HTTPException(404, "Approved channel not found.")
     return updated
+
+
+@api.api_route("/channels/{channel}/avatar", methods=["PUT", "DELETE"])
+async def set_channel_avatar(channel: ChannelId, request: Request, user: User, db: DB):
+    where = "where id = %s and owner_id = %s and status = 'approved'"
+    params = (channel, user["id"])
+    if not await one(db, "select id from music.channels " + where, params):
+        raise HTTPException(404, "Approved channel not found.")
+    await limit(request, db, "avatar", 20, user["id"])
+    image = await read_avatar(request) if request.method == "PUT" else None
+    if not await one(db, "update music.channels set avatar_image = %s " + where + " returning id", (image, *params)):
+        raise HTTPException(404, "Approved channel not found.")
+    return {"ok": True}
 
 
 @api.delete("/channels/{channel}")

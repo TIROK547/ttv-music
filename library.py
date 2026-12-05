@@ -14,11 +14,12 @@ class Track(BaseModel):
 
 class ChannelTrack(Track):
     channel: str
+    ready: bool = True
     cover_revision: str = ""
 
 
 class PublishedTrack(Track):
-    audio_url: AnyHttpUrl
+    audio_url: AnyHttpUrl | None = None
     cover_url: AnyHttpUrl | None = None
     cover_version: int = 0
 

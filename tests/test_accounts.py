@@ -1,20 +1,27 @@
 import asyncio
+import io
 import json
 import os
 import re
 import time
 import unittest
+from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 import httpx
 import psycopg
+from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
+from PIL import Image
+from psycopg.rows import dict_row
 from telethon.tl.types import Channel, ChatInviteAlready
 
 import accounts
 import app
-from scripts.sync_library import purge_deleted_media, sync_channels
+from scripts import collect
+from scripts.sync_library import StoredObject, purge_deleted_media, sync_channels
 from storage import channel_prefix
 
 TEST_DB = os.getenv("TTV_TEST_DATABASE_URL")
@@ -35,7 +42,7 @@ class AccountsTest(unittest.TestCase):
             "S3_ENDPOINT_URL": "https://storage.example", "S3_BUCKET": "music-test",
             "S3_ACCESS_KEY_ID": "fake", "S3_SECRET_ACCESS_KEY": "fake",
         }))
-        self.client = self.enterContext(TestClient(app.app))
+        self.client = self.enterContext(TestClient(app.app, client=(self.prefix, 50000)))
         self.mail = []
         outbound = httpx.AsyncClient(transport=httpx.MockTransport(self.outbound))
         app.app.state.http = outbound
@@ -309,3 +316,127 @@ class AccountsTest(unittest.TestCase):
         fake_storage.list_objects.assert_called_once_with(prefix)
         fake_storage.delete_objects.assert_called_once_with([prefix + "index.json"])
         self.assertIsNone(self.db.execute("select 1 from music.media_deletions where generation = %s", (generation,)).fetchone())
+
+    def test_progressive_discovery_and_priority(self):
+        owner, owner_token = self.sign_up("owner")
+        channel = self.db.execute("""
+            insert into music.channels (id, owner_id, status, visibility) values (%s, %s, 'approved', 'private')
+            returning generation
+            """, (self.channel, owner)).fetchone()[0]
+        prefix = channel_prefix(self.channel, channel)
+        storage = Mock()
+        storage.url.side_effect = lambda key: f"https://storage.example/music-test/{key}"
+        storage.read_index.side_effect = ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+        uploaded = {}
+        storage.upload_bytes.side_effect = lambda key, data, *args: uploaded.update(
+            {key: StoredObject(len(data), datetime.now(UTC))}
+        )
+        storage.list_objects.side_effect = lambda prefix: {key: value for key, value in uploaded.items() if key.startswith(prefix)}
+        tg = Mock()
+        entity = Mock(spec=Channel, title="Telegram title", broadcast=True, photo=Mock(photo_id=1))
+        tg.get_entity = AsyncMock(return_value=entity)
+        tg.download_profile_photo = AsyncMock(return_value=b"telegram-photo")
+        messages = {id: Mock(id=id, date=datetime(2026, 12, 1, tzinfo=UTC)) for id in (8, 9, 10)}
+        for id, message in messages.items():
+            message.document.id = 100 + id
+            message.document.thumbs = [Mock(w=200, h=200)]
+            message.file.configure_mock(ext=".mp3", title=f"Track {id}", performer="Artist", size=5, duration=20,
+                                        mime_type="audio/mpeg")
+
+        async def list_messages(*args, **kwargs):
+            for message in reversed(list(messages.values())):
+                if not kwargs["offset_id"] or message.id < kwargs["offset_id"]:
+                    yield message
+
+        tg.iter_messages = list_messages
+        tg.get_messages = AsyncMock(side_effect=lambda entity, ids: messages[ids])
+
+        async def discover():
+            async with await psycopg.AsyncConnection.connect(TEST_DB, autocommit=True, row_factory=dict_row) as db:
+                row = {"id": self.channel, "generation": channel}
+                await collect.seed_import(db, storage, row, prefix)
+                await collect.discover_page(tg, db, storage, row, entity, prefix, asyncio.get_running_loop().time() + 10)
+
+        async def transfer():
+            async with await psycopg.AsyncConnection.connect(TEST_DB, autocommit=True, row_factory=dict_row) as db:
+                return await collect.next_audio(tg, db, storage, {self.channel: entity})
+
+        async def download(message, *, file, thumb, progress_callback):
+            Path(file).write_bytes(b"audio")
+            return file
+
+        tg.download_media = AsyncMock(side_effect=download)
+        with patch.object(collect, "download_telegram_media", AsyncMock(return_value=b"telegram-thumbnail")):
+            self.client.portal.call(discover)
+        tracks = self.request("GET", "/api/catalog", 200).json()["tracks"]
+        self.assertEqual(len(tracks), 3)
+        self.assertTrue(all(track["cover"] and not track["ready"] for track in tracks))
+        stream = f"/api/media/stream/8?channel={self.channel}"
+        availability = f"/api/media/availability/8?channel={self.channel}"
+        self.request("GET", stream, 409)
+        self.as_user()
+        self.request("POST", availability, 404)
+        self.as_user(owner_token)
+        self.request("POST", availability, 403, headers={})
+        self.assertFalse(self.request("POST", availability, 200).json()["ready"])
+
+        with patch("scripts.sync_library.read_embedded_cover", return_value=None):
+            self.assertTrue(self.client.portal.call(transfer))
+        tg.get_messages.assert_awaited_once_with(entity, ids=8)
+        storage.upload_file.assert_called_once()
+        self.assertIn("/tracks/8-108/audio/", storage.upload_file.call_args.args[0])
+        self.assertTrue(self.request("GET", availability, 200).json()["ready"])
+        self.assertIn("X-Amz-Signature", self.request("GET", stream, 307).headers["location"])
+        photo = f"/api/media/avatar?channel={self.channel}"
+        self.assertIn("/avatar/1.jpg?", self.request("GET", photo, 307).headers["location"])
+        tracks = self.request("GET", "/api/catalog", 200).json()["tracks"]
+        self.assertEqual({track["id"] for track in tracks if track["ready"]}, {8})
+
+        self.db.execute("update music.channels set status = 'rejected' where id = %s", (self.channel,))
+        self.assertIsNone(self.db.execute("select 1 from music.imports where generation = %s", (channel,)).fetchone())
+        self.request("GET", stream, 404)
+
+    def test_profile_and_private_channel_avatars(self):
+        owner, owner_token = self.sign_up("owner")
+        generation = self.db.execute("""
+            insert into music.channels (id, owner_id, status, visibility) values (%s, %s, 'approved', 'private')
+            returning generation
+            """, (self.channel, owner)).fetchone()[0]
+        self.db.execute("""
+            insert into music.imports (generation, title, photo_url) values (%s, 'Telegram title', %s)
+            """, (generation, f"https://storage.example/music-test/{channel_prefix(self.channel, generation)}/avatar/t.jpg"))
+        image = io.BytesIO()
+        Image.new("RGB", (440, 220), "red").save(image, "PNG")
+        data = image.getvalue()
+        profile = "/api/account/avatar"
+        edit = f"/api/channels/{self.channel}/avatar"
+        channel = f"/api/media/avatar?channel={self.channel}"
+        self.assertEqual(self.client.put(profile, content=b"invalid", headers=HEADERS).status_code, 422)
+        self.assertEqual(self.client.put(profile, content=b"x" * (2 * 1024**2 + 1), headers=HEADERS).status_code, 413)
+        self.assertEqual(self.client.put(profile, content=data, headers=HEADERS).status_code, 200)
+        result = self.request("GET", profile, 200)
+        self.assertEqual(Image.open(io.BytesIO(result.content)).size, (256, 256))
+        self.assertTrue(self.request("GET", "/api/account", 200).json()["user"]["avatar_revision"])
+        self.assertEqual(self.client.put(edit, content=data, headers=HEADERS).status_code, 200)
+        self.assertEqual(self.request("GET", channel, 200).content, result.content)
+        _, fan_token = self.sign_up("fan")
+        self.as_user(fan_token)
+        self.assertEqual(self.client.put(edit, content=data, headers=HEADERS).status_code, 404)
+        self.request("GET", channel, 404)
+        self.as_user(owner_token)
+        self.request("DELETE", edit, 200)
+        self.assertIn("/avatar/t.jpg?", self.request("GET", channel, 307).headers["location"])
+        self.request("DELETE", profile, 200)
+        self.request("GET", profile, 404)
+
+    def test_collector_requires_scheduler_secret_and_skips_overlapping_ticks(self):
+        path = "/api/internal/collect"
+        with patch.dict(os.environ, {"CRON_SECRET": "test-secret", "SUPABASE_SYNC_DB_URL": TEST_DB}):
+            self.request("GET", path, 404)
+            self.request("GET", path, 404, headers={"Authorization": "Bearer wrong-secret"})
+            self.db.execute("select pg_advisory_lock(%s)", (collect.LOCK,))
+            try:
+                result = self.request("GET", path, 200, headers={"Authorization": "Bearer test-secret"})
+                self.assertEqual(result.json(), {"busy": True})
+            finally:
+                self.db.execute("select pg_advisory_unlock(%s)", (collect.LOCK,))

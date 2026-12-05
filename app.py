@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import hmac
 import html
 import io
 import ipaddress
@@ -15,7 +16,7 @@ import httpx
 import qrcode
 from qrcode.image.pure import PyPNGImage
 
-from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -23,7 +24,8 @@ from pydantic import AnyHttpUrl
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
-from accounts import INVITE_ONLY, RECOVERY, api, database, follow_state, one, optional_user, rows
+from accounts import INVITE_ONLY, RECOVERY, api, database, follow_state, limit, one, optional_user, rows, same_origin
+from avatars import avatar_response
 from library import ChannelTrack, Library, PublishedTrack
 from lyrics import find_lyrics
 from storage import PrivateMedia, channel_prefix
@@ -75,6 +77,7 @@ ASSET_VERSION = hashlib.sha256(
 ).hexdigest()[:12]
 MAX_USERS = max(0, int(os.getenv("MAX_USERS_PER_HOUR", "20")))
 ON_VERCEL = os.getenv("VERCEL") == "1"
+COLLECT_PATH = "/api/internal/collect"
 logger = logging.getLogger(__name__)
 
 
@@ -167,7 +170,7 @@ class UserLimit:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or not MAX_USERS:
+        if scope["type"] != "http" or not MAX_USERS or scope["path"] == COLLECT_PATH:
             return await self.app(scope, receive, send)
         h = dict(scope["headers"])
         peer = scope["client"][0] if scope.get("client") else ""
@@ -226,9 +229,13 @@ def unavailable() -> HTTPException:
     )
 
 
-VISIBLE_CHANNELS = f"""
-    select id, generation, title, visibility, tier, {INVITE_ONLY} as invite_only from music.channels
-    where status = 'approved' and (visibility = 'public' or owner_id = %s)
+CHANNEL_COLUMNS = f"""
+    c.id, c.generation, c.title, c.visibility, c.tier, c.avatar_revision, {INVITE_ONLY} as invite_only,
+    i.generation is not null as imported, i.title as telegram_title, i.photo_url, i.archive_url
+    """
+VISIBLE_CHANNELS = """
+    from music.channels c left join music.imports i using (generation)
+    where c.status = 'approved' and (c.visibility = 'public' or c.owner_id = %s)
     """
 account_connection = asynccontextmanager(database)
 
@@ -242,9 +249,21 @@ def managed_cache(request, channel, prefix):
     return caches[slot]
 
 
-async def managed_library(request, row):
+async def managed_library(request, row, track_id=None, *, include_tracks=True):
     channel = row["id"]
     prefix = channel_prefix(channel, row["generation"])
+    if row["imported"]:
+        tracks = {}
+        if include_tracks:
+            async with account_connection(request) as db:
+                query = "select id, data from music.import_tracks where generation = %s"
+                params = (row["generation"],)
+                if track_id is not None:
+                    query += " and id = %s"
+                    params += (track_id,)
+                tracks = {item["id"]: PublishedTrack.model_validate(item["data"]) for item in await rows(db, query, params)}
+        return Library(channel=channel, channel_title=row["telegram_title"], tracks=tracks,
+                       photo_url=row["photo_url"], archive_url=row["archive_url"]), prefix
     library = await managed_cache(request, channel, prefix).get()
     if library is None and row["visibility"] == "public" and channel in LEGACY_BRIDGE_CHANNELS:
         prefix = f"ttv-music/{channel}"
@@ -252,16 +271,24 @@ async def managed_library(request, row):
     return library, prefix
 
 
-async def get_library(request: Request, channel: str | None) -> Library:
+async def visible_channel(request, db, channel, *, include_avatar=False):
+    user = await optional_user(request, db) if request.url.path.startswith("/api/media/") else None
+    columns = CHANNEL_COLUMNS + (", c.avatar_image" if include_avatar else "")
+    row = await one(db, f"select {columns} {VISIBLE_CHANNELS} and (%s::text is null or c.id = %s) order by c.id limit 1",
+                    (user["id"] if user else None, channel, channel))
+    if not row:
+        raise HTTPException(404, "unknown channel")
+    return row
+
+
+async def get_library(request: Request, channel: str | None, track_id=None, *, include_tracks=True) -> Library:
     if DATABASE_URL:
         async with account_connection(request) as db:
-            user = await optional_user(request, db) if request.url.path.startswith("/api/media/") else None
-            channel_row = await one(db, VISIBLE_CHANNELS + " and (%s::text is null or id = %s) order by id limit 1",
-                                    (user["id"] if user else None, channel, channel))
-        if not channel_row:
-            raise HTTPException(404, "unknown channel")
+            channel_row = await visible_channel(request, db, channel)
         request.state.channel = channel_row
-        library, request.state.media_prefix = await managed_library(request, channel_row)
+        library, request.state.media_prefix = await managed_library(
+            request, channel_row, track_id, include_tracks=include_tracks,
+        )
         if library is None:
             raise unavailable()
         return library
@@ -281,7 +308,7 @@ async def get_library(request: Request, channel: str | None) -> Library:
 
 
 async def get_track(request: Request, tid: int, channel: str | None) -> PublishedTrack:
-    library = await get_library(request, channel)
+    library = await get_library(request, channel, tid)
     track = library.tracks.get(tid)
     if track is None:
         raise HTTPException(404, "unknown track")
@@ -324,7 +351,7 @@ async def list_tracks(request: Request, response: Response, channel: str | None 
         libraries = [await get_library(request, channel)]
     elif DATABASE_URL:
         async with account_connection(request) as db:
-            catalog = await rows(db, VISIBLE_CHANNELS + " order by id", (None,))
+            catalog = await rows(db, f"select {CHANNEL_COLUMNS} {VISIBLE_CHANNELS} order by c.id", (None,))
         libraries = await load_catalog(request, catalog, response)
     else:
         results = await asyncio.gather(*(cache.get() for cache in request.app.state.libraries.values()))
@@ -341,7 +368,7 @@ async def list_tracks(request: Request, response: Response, channel: str | None 
 def tracks_from(libraries):
     items = [
         {
-            **track.model_dump(), "channel": library.channel,
+            **track.model_dump(), "channel": library.channel, "ready": track.audio_url is not None,
             "cover_revision": hashlib.sha256(str(track.cover_url).encode()).hexdigest()[:12] if track.cover_url else "",
         }
         for library in libraries for track in library.tracks.values()
@@ -354,10 +381,14 @@ async def load_catalog(request, catalog, response):
     missing = []
     libraries = []
     for row, (library, _) in zip(catalog, results):
-        row.pop("generation")
         row["title"] = row["title"] or (library.channel_title if library else "")
         row["archive"] = bool(library and library.archive_url and row["tier"] == "featured")
-        row["avatar"] = hashlib.sha256(str(library.photo_url).encode()).hexdigest()[:8] if library and library.photo_url else ""
+        row["importing"] = library is None or bool(row["imported"] and not row["telegram_title"])
+        row["avatar"] = row["avatar_revision"] or (
+            hashlib.sha256(str(library.photo_url).encode()).hexdigest()[:12] if library and library.photo_url else ""
+        )
+        for field in ("generation", "imported", "telegram_title", "photo_url", "archive_url", "avatar_revision"):
+            row.pop(field)
         if library is None:
             missing.append(row["id"])
         else:
@@ -372,7 +403,7 @@ async def list_catalog(request: Request, response: Response):
     async with account_connection(request) as db:
         user = await optional_user(request, db)
         user_id = user["id"] if user else None
-        catalog = await rows(db, VISIBLE_CHANNELS + " order by tier, id", (user_id,))
+        catalog = await rows(db, f"select {CHANNEL_COLUMNS} {VISIBLE_CHANNELS} order by c.tier, c.id", (user_id,))
         follows = await follow_state(db, user_id) if user_id else []
     libraries = await load_catalog(request, catalog, response)
     return {"channels": catalog, "tracks": [ChannelTrack.model_validate(track) for track in tracks_from(libraries)],
@@ -400,12 +431,52 @@ def media_redirect(request: Request, url: AnyHttpUrl, *, download: bool = False)
     return RedirectResponse(destination, headers={"Cache-Control": "no-store"})
 
 
+@app.get(COLLECT_PATH)
+async def run_collector(request: Request):
+    secret = os.getenv("CRON_SECRET")
+    supplied = request.headers.get("authorization", "")
+    if not secret or not hmac.compare_digest(supplied.encode(), f"Bearer {secret}".encode()):
+        raise HTTPException(404, "Not found.")
+    from scripts.collect import collect_once
+
+    try:
+        return JSONResponse(await collect_once(), headers={"Cache-Control": "no-store"})
+    except Exception as error:
+        logger.error("Collector tick failed (%s)", type(error).__name__)
+        raise HTTPException(503, "Music collector unavailable.") from None
+
+
+@app.api_route("/api/media/availability/{tid}", methods=["GET", "POST"], dependencies=[Depends(same_origin)])
+async def track_availability(request: Request, tid: int, channel: str):
+    track = await get_track(request, tid, channel)
+    if track.audio_url is not None:
+        return {"ready": True}
+    if request.method == "POST":
+        async with account_connection(request) as db:
+            current = await visible_channel(request, db, channel)
+            if current["generation"] != request.state.channel["generation"]:
+                raise HTTPException(404, "unknown track")
+            await limit(request, db, "track-priority", 40)
+            await db.execute("""
+                update music.import_tracks set requested_at = clock_timestamp(), retry_at = now()
+                where generation = %s and id = %s and data->>'audio_url' is null
+                and (requested_at is null or requested_at < now() - interval '90 seconds')
+                """, (current["generation"], tid))
+    return {"ready": False}
+
+
+def audio_location(request, track, *, download=False):
+    if track.audio_url is None:
+        raise HTTPException(409, "This track is still being imported.", headers={"Retry-After": "5"})
+    return media_redirect(request, track.audio_url, download=download)
+
+
 @app.head("/api/stream/{tid}", include_in_schema=False)
 @app.get("/api/stream/{tid}")
 @app.api_route("/api/media/stream/{tid}", methods=["GET", "HEAD"])
 async def stream(request: Request, tid: int, channel: str | None = None):
     track = await get_track(request, tid, channel)
-    return media_redirect(request, track.audio_url)
+    return audio_location(request, track)
 
 
 @app.head("/api/download/{tid}", include_in_schema=False)
@@ -413,7 +484,7 @@ async def stream(request: Request, tid: int, channel: str | None = None):
 @app.api_route("/api/media/download/{tid}", methods=["GET", "HEAD"])
 async def download(request: Request, tid: int, channel: str | None = None):
     track = await get_track(request, tid, channel)
-    return media_redirect(request, track.audio_url, download=True)
+    return audio_location(request, track, download=True)
 
 
 @app.head("/api/cover/{tid}", include_in_schema=False)
@@ -430,7 +501,17 @@ async def cover(request: Request, tid: int, channel: str | None = None):
 @app.get("/api/avatar")
 @app.api_route("/api/media/avatar", methods=["GET", "HEAD"])
 async def avatar(request: Request, channel: str | None = None):
-    library = await get_library(request, channel)
+    if DATABASE_URL:
+        async with account_connection(request) as db:
+            row = await visible_channel(request, db, channel, include_avatar=True)
+        if row["avatar_image"]:
+            return avatar_response(row["avatar_image"], request.method)
+        request.state.channel = row
+        library, request.state.media_prefix = await managed_library(request, row, include_tracks=False)
+        if library is None:
+            raise unavailable()
+    else:
+        library = await get_library(request, channel, include_tracks=False)
     if library.photo_url is None:
         raise HTTPException(404, "no photo for this channel")
     return media_redirect(request, library.photo_url)
@@ -440,7 +521,7 @@ async def avatar(request: Request, channel: str | None = None):
 @app.get("/api/download-all")
 @app.api_route("/api/media/download-all", methods=["GET", "HEAD"])
 async def download_all(request: Request, channel: str | None = None):
-    library = await get_library(request, channel)
+    library = await get_library(request, channel, include_tracks=False)
     if not library.archive_url or (DATABASE_URL and request.state.channel["tier"] != "featured"):
         raise HTTPException(404, "no archive for this channel")
     return media_redirect(request, library.archive_url, download=True)

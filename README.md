@@ -4,12 +4,14 @@ A Vercel-ready version of [TT Music](https://github.com/TIROK547/tt-music) for p
 It includes a searchable player, public Explore playlists, optional accounts, and ZIP downloads for featured channels.
 
 - **Player:** FastAPI on Vercel and plain HTML, CSS, and JavaScript. In account mode, Supabase Postgres stores the channel catalog and account data, and a private S3 bucket serves audio, covers, and ZIPs through short-lived signed URLs.
-- **Sync:** one GitHub Actions job reads approved channels with [Telethon](https://docs.telethon.dev), uploads new media, builds featured ZIPs, and removes media for deleted channels. The player does not need Telegram credentials or a writable disk.
+- **Collector:** Supabase Cron calls the FastAPI worker on Vercel. [Telethon](https://docs.telethon.dev) discovers tracks and artwork first. Postgres keeps the import queue, and the worker uploads audio to private S3 one track at a time.
 
 ## Features
 
 - Streams audio from one or more configured Telegram channels with cover art when available
+- Shows track names and Telegram thumbnails while audio is importing. Ready tracks play immediately, and requesting a pending track moves it to the front of the audio queue.
 - Uses artwork embedded in the audio when it is at least as large as the Telegram thumbnail
+- Uses Telegram channel photos by default. Channel owners can upload a replacement, and signed-in listeners can set their own profile image.
 - Next track is preloaded, so songs change without a wait
 - Search, sort, favorites (saved in the browser), shuffle, repeat, keyboard shortcuts, lock-screen controls
 - Open the full-screen player from the dock or the current track
@@ -27,67 +29,56 @@ It includes a searchable player, public Explore playlists, optional accounts, an
 ## Enable accounts and managed channels
 
 1. Create a Supabase project and apply the SQL files in [`supabase/migrations/`](supabase/migrations/) in filename order in its SQL Editor, or through your linked Supabase CLI. The application uses the private `music` schema via Postgres. Leave that schema out of the Supabase Data API's exposed schemas.
-2. Create a **private**, dedicated S3-compatible bucket with object versioning off. Use the provider's regular HTTPS endpoint and allow cross-origin `GET` and `HEAD` from your player origin for browser audio playback. In the app environment, set `SUPABASE_DB_URL` (Supabase **Transaction pooler**, with `sslmode=require`), `SITE_URL` (the exact public origin), and `S3_ENDPOINT_URL`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, and optionally `S3_REGION`. The app storage key only needs read access. Setting `SUPABASE_DB_URL` makes Supabase the channel source; `LIBRARY_URL` is no longer needed.
-3. Configure the sync job using the Telegram secrets and S3 variables below, pointing Actions to the **same private bucket**. Its storage key needs read, list, write, and delete access. Add `SUPABASE_SYNC_DB_URL` as an Actions secret using the Supabase **Session pooler** (port 5432) or a direct connection, with `sslmode=require`. The sync job uses a session advisory lock; do not give it the transaction pooler URL. `CHANNEL` and `CHANNELS` are ignored by the worker in managed mode.
+2. Create a **private**, dedicated S3-compatible bucket with object versioning off. Use the provider's regular HTTPS endpoint and allow cross-origin `GET` and `HEAD` from your player origin for browser audio playback. In the app environment, set `SUPABASE_DB_URL` (Supabase **Transaction pooler**, with `sslmode=require`), `SITE_URL` (the exact public origin), and `S3_ENDPOINT_URL`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, and optionally `S3_REGION`. Use a key scoped to this bucket with read, list, write, and delete access for the collector. Setting `SUPABASE_DB_URL` makes Supabase the channel source; `LIBRARY_URL` is no longer needed.
+3. Set up [the Vercel collector](#schedule-the-vercel-collector).
 4. Open **Profile** and create your account with a username and password. Give it admin access once from the SQL Editor:
 
    ```sql
    update music.users set is_admin = true where username = 'your_username';
    ```
 
-   Reload the app and open **Admin**. Add existing Telegram channels or approve requests, assign an owner, and select **Normal** or **Featured**. Run the GitHub sync workflow to publish the first playlists; new approvals and tier changes are picked up on the next successful sync.
+   Reload the app and open **Admin**. Add existing Telegram channels or approve requests, assign an owner, and select **Normal** or **Featured**. The collector picks up approved channels on its scheduled runs.
 5. To enable optional password recovery, set `RESEND_API_KEY` and `RECOVERY_FROM` (an address on your verified Resend domain) in the app environment. Users add and verify their address in **Settings → Account**, where they can also change their username, change their password, or sign out. Username/password sign-up works without any mail configuration.
 
-To request a channel, sign in and open **Profile → Your channels**. Paste a public Telegram username, a `t.me/username` link, or an invite link such as `t.me/+…`. The request shows **Awaiting review** in both Profile and **Admin → Channels**. In Admin, set the status to **Approved** and save. Tracks appear after the sync job successfully imports them. You can run **Sync Telegram library** manually in GitHub Actions.
+To request a channel, sign in and open **Profile → Your channels**. Paste a public Telegram username, a `t.me/username` link, or an invite link such as `t.me/+…`. The request shows **Awaiting review** in both Profile and **Admin → Channels**. In Admin, set the status to **Approved** and save. Track names and covers appear as the collector discovers them. Audio becomes playable as each upload finishes.
 
 For private Telegram channels, the Telegram account used to create `TG_SESSION` must already be a channel member. Check that the requester should have access before approving. The imported playlist is visible only to the requesting TTV Music account. Keep the invite valid until the first sync resolves it. The worker then saves the Telegram channel ID and clears the invite from the request. Before deploying invite support, apply the `private_channel_invites` migration.
 
 For an existing deployment, add the old channels in Admin and run a sync into the private bucket before switching production to Supabase. If old copies were publicly accessible, remove or secure the old public objects and invalidate any CDN cache before relying on channel privacy. The managed sync does not modify the old bucket. An owner's visibility change or account deletion takes effect immediately for new app requests; already issued media URLs expire within five minutes, and deleted channels' storage objects are purged by the next successful sync. Making a channel private on TTV Music does not change its visibility on Telegram.
 
-When reusing the existing bucket, set `TTV_LEGACY_BRIDGE` to the comma-separated IDs of the existing public channels during the cutover. The player reads their legacy indexes using signed URLs until the managed indexes are available. Verify signed playback before making the bucket private, then run a managed sync and remove `TTV_LEGACY_BRIDGE` after both channels have published their managed indexes.
+When reusing the existing bucket, set `TTV_LEGACY_BRIDGE` to the comma-separated IDs of the existing public channels during the cutover. The player reads their legacy indexes using signed URLs until the managed indexes are available. Verify signed playback before making the bucket private, then run a managed sync and remove `TTV_LEGACY_BRIDGE` after the channels have been imported.
 
 Offline audio and cover art caching work in account mode too, with the audio size limit in **Settings → Storage**. While online, the app confirms access before using a saved copy and clears the cache when you sign out or switch accounts. Offline, saved audio and covers can be used without that check. Guest follows, favorites, and listening history stay in the browser; signing in starts a separate account library and syncs new listening activity. The signed-in profile displays up to the latest 200 sessions.
 
-## Deploy to Vercel without a database
+## Schedule the Vercel collector
 
-1. [Import `TIROK547/ttv-music` into Vercel](https://vercel.com/new). Use the repository root and the **FastAPI** framework preset with the default build settings.
-2. Create an S3 bucket dedicated to this app. In [ParsPack Cloud Storage](https://my.parspack.com/), set the bucket to **Public** in its [access settings](https://docs.parspack.com/cloud-storage/access-level-management-of-buckets/). Copy the bucket name, HTTPS endpoint, and S3 access keys from the panel. The sync key needs to list, read, upload (including multipart uploads), and delete objects in this bucket. The index, audio, covers, and zip are accessible to anyone with their URLs. ParsPack serves these at `https://<endpoint>/<bucket>/<object-key>`.
-3. Get your Telegram `api_id` and `api_hash` at [my.telegram.org](https://my.telegram.org) under **API development tools**. Generate a session just for this repo, so the original TT Music installation can keep using its own session:
+1. Get `API_ID` and `API_HASH` from [Telegram's API development tools](https://my.telegram.org). Install `requirements.txt` and run `python login.py` to generate a dedicated `TG_SESSION`. Set all three in the Vercel production environment.
+2. Set `SUPABASE_SYNC_DB_URL` to the Supabase **Session pooler** (port 5432) or a direct Postgres connection with `sslmode=require`. The collector uses a session advisory lock so overlapping calls cannot upload tracks concurrently. Set a random `CRON_SECRET` with `openssl rand -hex 32`. Deploy with Vercel Fluid Compute enabled. Existing managed S3 indexes seed Postgres so their ready tracks stay playable during the switch.
+3. In Supabase, enable the `pg_cron` and `pg_net` extensions. In Vault, create `ttv_collector_url` with the full production URL ending in `/api/internal/collect` and `ttv_collector_secret` with the same value as Vercel's `CRON_SECRET`. If Deployment Protection covers that URL, configure the scheduler with the project's automation bypass header.
+4. Schedule the call in the Supabase SQL Editor. Use `* * * * *` if your Supabase Postgres version supports only minute intervals.
 
-   ```bash
-   python -m venv .venv && source .venv/bin/activate
-   pip install -r scripts/requirements-sync.txt
-   python login.py
+   ```sql
+   select cron.schedule('ttv-music-collector', '30 seconds', $job$
+     select net.http_get(
+       url := target.decrypted_secret,
+       headers := jsonb_build_object('Authorization', 'Bearer ' || secret.decrypted_secret),
+       timeout_milliseconds := 125000
+     )
+     from vault.decrypted_secrets target
+     cross join vault.decrypted_secrets secret
+     where target.name = 'ttv_collector_url' and secret.name = 'ttv_collector_secret';
+   $job$);
    ```
 
-4. In GitHub, open **Settings → Secrets and variables → Actions**. These Telegram and S3 secrets are also used in account mode:
+[Supabase Cron](https://supabase.com/docs/guides/cron/quickstart) can run this schedule with Vercel Hobby. To check the first run, inspect Vercel's function logs and `net._http_response` in Supabase. An overlapping call reports `{"busy":true}`. An approved playlist stays available while a worker is importing audio or refreshing its metadata.
 
-   | Secret | Value |
-   |---|---|
-   | `API_ID`, `API_HASH` | Telegram API credentials |
-   | `TG_SESSION` | The value printed by `login.py`, without the `TG_SESSION=` prefix |
-   | `S3_ACCESS_KEY_ID` | S3 Access Key from the storage panel |
-   | `S3_SECRET_ACCESS_KEY` | S3 Secret Key from the storage panel |
+For featured channels, the Vercel worker builds ZIPs up to 64 MiB after the whole playlist is ready. Existing ZIP links stay available until a replacement is published. To refresh larger ZIPs, run `python -m scripts.collect` on a machine with the same collector environment and sufficient temporary disk space. It shares the database lock with Vercel.
 
-   On the **Variables** tab, add:
+Profile and channel image uploads accept JPEG, PNG, and WebP up to 2 MB and 12 megapixels. The app stores a 256×256 JPEG. To restore a channel's Telegram photo, use **Profile → Your channels → Channel image → Use Telegram image**.
 
-   | Variable | Value |
-   |---|---|
-   | `CHANNELS` | Comma-separated public Telegram channel usernames, e.g. `tirok_words,second_channel` |
-    | `CHANNEL` | Single-channel fallback for existing workflows |
-    | `FEATURED_CHANNELS` | Comma-separated subset to build ZIP archives for in legacy mode |
-   | `S3_ENDPOINT_URL` | HTTPS endpoint, e.g. `https://c123456.parspack.net` |
-   | `S3_BUCKET` | Bucket name, e.g. `c123456` |
-   | `S3_REGION` | S3 signing region; defaults to `ir` for ParsPack |
+## Use a published S3 index without accounts
 
-5. Open [**Actions → Sync Telegram library**](https://github.com/TIROK547/ttv-music/actions/workflows/sync-library.yml), select **Run workflow** on `main`, and wait for it to finish. Copy a `LIBRARY_URL` value from the **Publish library to S3** log. Each channel has an index, and featured channels have a ZIP.
-6. Add that URL as `LIBRARY_URL` under the Vercel project's **Settings → Environment Variables**. Use the same `CHANNELS` and `FEATURED_CHANNELS` as in Actions. Then **redeploy**, open the deployment and play a track.
-
-When migrating from Vercel Blob, reuse the existing `CHANNEL` and Telegram secrets. The first S3 sync imports the library from Telegram. Replace the old `LIBRARY_URL` after that sync succeeds. The workflow uses the S3 secrets in place of `BLOB_READ_WRITE_TOKEN`. Vercel uses the public index URL and the optional channel list.
-
-The job checks for channel changes hourly and can be run manually for an immediate update. New tracks appear without a Vercel redeploy. GitHub may disable scheduled workflows in public repos after 60 days without repo activity; re-enable the workflow from the Actions tab if needed.
-
-Budget for the tracks plus up to three copies of the audio in featured channels during successive ZIP updates. Keep object versioning off so deleted snapshots free space. Check ParsPack's [traffic allowance](https://docs.parspack.com/cloud-storage/cloud-consumption-charts/) for streaming and ZIP downloads.
+The legacy mode can still serve public S3 indexes through `LIBRARY_URL`. To publish or refresh one, run `python -m scripts.sync_library` with `API_ID`, `API_HASH`, `TG_SESSION`, the S3 variables in [`.env.example`](.env.example), and `CHANNELS` set in the shell. To build ZIPs, set `FEATURED_CHANNELS` to a comma-separated subset. The command prints each `LIBRARY_URL`. Put one URL in Vercel along with the same `CHANNELS` and `FEATURED_CHANNELS`, then deploy. Public indexes and their media can be read by anyone with the URLs.
 
 ## Run locally without Docker
 
@@ -100,7 +91,7 @@ uvicorn app:app --reload --env-file .env
 ```
 Open http://127.0.0.1:8000. With the same `.env`, `docker compose up -d --build` also serves the player on that address.
 
-For automated checks, install both `requirements.txt` and `scripts/requirements-sync.txt` and run `python -m unittest discover -s tests`. Set `TTV_TEST_DATABASE_URL` to a disposable Postgres database with the migration applied to include the account and channel integration test.
+For automated checks, install `requirements.txt` and run `python -m unittest discover -s tests`. Set `TTV_TEST_DATABASE_URL` to a disposable Postgres database with the migration applied to include the account and channel integration test.
 
 ## Configuration
 
@@ -222,7 +213,7 @@ library.py          Published library and track metadata
 lyrics.py           LRCLIB lookup, recording matching, and LRC parsing
 login.py            One-time helper that prints TG_SESSION
 scripts/sync_library.py  Telegram sync and archive publishing
-.github/workflows/sync-library.yml  Scheduled and manual sync
+scripts/collect.py       Vercel metadata collector and audio queue
 vercel.json         FastAPI deployment configuration
 templates/index.html  page template (site name and config are injected by the server)
 static/style.css    all themes and responsive rules
@@ -237,7 +228,7 @@ certs/              TLS files (git-ignored)
 
 - **Invalid or expired `TG_SESSION`:** run `python login.py` again and update the GitHub secret with the value after `TG_SESSION=`.
 - **S3 URLs return `403` without credentials:** set the dedicated ParsPack bucket to **Public** in its bucket settings, then start a fresh workflow run.
-- **Library unavailable:** confirm the sync job succeeded, `LIBRARY_URL` is the public index URL from its log, and you redeployed after adding it to Vercel.
+- **Library unavailable:** in account mode, check the Vercel collector logs and confirm the channel is approved. In legacy mode, verify the public `LIBRARY_URL` and redeploy after changing it.
 - **Empty track list:** confirm `CHANNELS` or `CHANNEL` points to a public channel the Telegram account can read and that it contains music posts. Voice notes and plain documents are ignored.
 - **503 "hourly listener limit":** raise `MAX_USERS_PER_HOUR`, or wait for the retry time shown.
 - **No visualizer movement on iPhone/iPad:** expected. The animation there is simulated because reading real audio can stop playback when the screen locks.

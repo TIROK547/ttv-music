@@ -44,6 +44,10 @@ TELEGRAM_DOWNLOAD_IDLE_TIMEOUT = 90
 TELEGRAM_PROGRESS_INTERVAL = 15
 
 
+class TelegramDownloadError(RuntimeError):
+    pass
+
+
 @dataclass(frozen=True)
 class StoredObject:
     size: int
@@ -241,9 +245,21 @@ async def download_telegram_media(
                 if deadline.expired() else type(error).__name__
             )
             if delay is None:
-                raise RuntimeError(f"Telegram download of {label} failed after {attempt} attempts ({detail})") from error
+                raise TelegramDownloadError(
+                    f"Telegram download of {label} failed after {attempt} attempts ({detail})"
+                ) from error
             print(f"Telegram download of {label} failed ({detail}); retrying in {delay}s", flush=True)
             await asyncio.sleep(delay)
+
+
+def track_metadata(message: Message, prefix: str) -> tuple[PublishedTrack, str]:
+    file = message.file
+    ext = file.ext if re.fullmatch(r"\.[A-Za-z0-9]{1,12}", file.ext or "") else ".mp3"
+    title = file.title or (Path(file.name).stem if file.name else f"Track {message.id}")
+    return PublishedTrack(
+        id=message.id, title=title, artist=file.performer or "", ext=ext, size=file.size or 0,
+        duration=file.duration or 0, date=message.date.isoformat(), cover=False,
+    ), f"{prefix}/tracks/{message.id}-{message.document.id}"
 
 
 async def publish_track(
@@ -256,11 +272,8 @@ async def publish_track(
     previous: PublishedTrack | None,
 ) -> PublishedTrack:
     file = message.file
-    ext = file.ext if re.fullmatch(r"\.[A-Za-z0-9]{1,12}", file.ext or "") else ".mp3"
-    title = file.title or (Path(file.name).stem if file.name else f"Track {message.id}")
-    artist = file.performer or ""
-    filename = track_filename(title, artist, ext)
-    base = f"{prefix}/tracks/{message.id}-{message.document.id}"
+    track, base = track_metadata(message, prefix)
+    filename = track_filename(track.title, track.artist, track.ext)
     audio_path = f"{base}/audio/{filename}"
     audio_url = storage.url(audio_path)
     duration = file.duration or 0
@@ -316,24 +329,19 @@ async def publish_track(
         if thumbnail_path in existing:
             cover_url = storage.url(thumbnail_path)
         else:
-            thumbnail = await download_telegram_media(tg, message)
+            try:
+                thumbnail = await download_telegram_media(tg, message)
+            except TelegramDownloadError as error:
+                print(f"{error}. Will retry the cover on the next sync.", flush=True)
+                thumbnail = None
             if isinstance(thumbnail, bytes) and thumbnail:
                 await asyncio.to_thread(storage.upload_bytes, thumbnail_path, thumbnail, "image/jpeg")
                 cover_url = storage.url(thumbnail_path)
 
-    return PublishedTrack(
-        id=message.id,
-        title=title,
-        artist=artist,
-        ext=ext,
-        size=size,
-        duration=duration,
-        date=message.date.isoformat(),
-        cover=cover_url is not None,
-        cover_url=cover_url,
-        cover_version=COVER_VERSION,
-        audio_url=audio_url,
-    )
+    return track.model_copy(update={
+        "size": size, "duration": duration, "cover": cover_url is not None, "cover_version": COVER_VERSION,
+        "cover_url": AnyHttpUrl(cover_url) if cover_url else None, "audio_url": AnyHttpUrl(audio_url),
+    })
 
 
 class StoredAudio(io.RawIOBase):
@@ -427,7 +435,8 @@ def publish_archive(
 def media_keys(storage: S3Bucket, library: Library) -> set[str]:
     urls = [library.archive_url] if library.archive_url else []
     for track in library.tracks.values():
-        urls.append(track.audio_url)
+        if track.audio_url is not None:
+            urls.append(track.audio_url)
         if track.cover_url is not None:
             urls.append(track.cover_url)
     return {storage.key(url) for url in urls}
@@ -451,12 +460,18 @@ async def sync_library(tg: TelegramClient, storage: S3Bucket, channel: str, work
 
     print(f"Checking Telegram channel @{channel} for music ({len(existing)} objects already in S3)", flush=True)
     tracks = {}
+    failed = 0
     async for message in tg.iter_messages(entity, filter=InputMessagesFilterMusic):
         if message.file and message.document:
-            tracks[message.id] = await publish_track(
-                tg, message, storage, existing, prefix, workspace,
-                previous.tracks.get(message.id) if previous else None,
-            )
+            try:
+                tracks[message.id] = await publish_track(
+                    tg, message, storage, existing, prefix, workspace,
+                    previous.tracks.get(message.id) if previous else None,
+                )
+            except TelegramDownloadError:
+                failed += 1
+    if failed:
+        raise RuntimeError(f"Telegram audio download failed for {failed} track(s)")
     photo_url = previous.photo_url if previous else None
     try:
         photo = await tg.download_profile_photo(entity, file=bytes)

@@ -1,0 +1,336 @@
+"""Resumable metadata scans and sequential audio uploads for managed channels."""
+import asyncio
+import logging
+import os
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import psycopg
+from botocore.exceptions import ClientError
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+from pydantic import AnyHttpUrl
+from telethon import TelegramClient
+from telethon.sessions import StringSession
+from telethon.tl.types import Channel, InputMessagesFilterMusic, PeerChannel
+
+from accounts import one, rows
+from library import PublishedTrack
+from scripts.sync_library import (
+    S3Bucket, download_telegram_media, publish_archive, publish_track, resolve_private_invite,
+    track_metadata,
+)
+from storage import channel_prefix
+
+logger = logging.getLogger(__name__)
+SCAN_PAGE = 20
+LOCK = 672934609  # Also used by the legacy managed importer during cutover.
+CHANNEL_FIELDS = "c.id, c.generation, c.tier, c.telegram_invite, c.telegram_channel_id"
+MISSING_OBJECT = {"404", "NoSuchKey", "NotFound"}
+
+
+@contextmanager
+def collector_bucket():
+    bucket = S3Bucket(
+        os.environ["S3_ENDPOINT_URL"].rstrip("/"), os.environ["S3_BUCKET"],
+        os.getenv("S3_REGION") or "ir", os.environ["S3_ACCESS_KEY_ID"], os.environ["S3_SECRET_ACCESS_KEY"],
+        private=True,
+    )
+    try:
+        yield bucket
+    finally:
+        bucket.client.close()
+
+
+async def telegram_entity(tg, db, channel, cache):
+    name = channel["id"]
+    if name not in cache:
+        if channel["telegram_invite"]:
+            entity = await resolve_private_invite(tg, db, name, channel["generation"], channel["telegram_invite"])
+        elif channel["telegram_channel_id"]:
+            peer_id = channel["telegram_channel_id"]
+            try:
+                entity = await tg.get_entity(PeerChannel(peer_id))
+            except ValueError:
+                entity = None
+                async for dialog in tg.iter_dialogs():
+                    if isinstance(dialog.entity, Channel) and dialog.entity.id == peer_id:
+                        entity = dialog.entity
+                        break
+        else:
+            entity = await tg.get_entity(name)
+        if not isinstance(entity, Channel) or not entity.broadcast:
+            raise ValueError("Telegram channel is unavailable")
+        cache[name] = entity
+    return cache[name]
+
+
+async def seed_import(db, storage, channel, prefix):
+    try:
+        library = await asyncio.to_thread(storage.read_index, f"{prefix}/index.json")
+    except ClientError as error:
+        if error.response["Error"]["Code"] not in MISSING_OBJECT:
+            raise
+        library = None
+    if library and library.channel != channel["id"]:
+        raise ValueError("Stored index does not match the channel")
+    generation = channel["generation"]
+    async with db.transaction():
+        if not await one(db, """
+            select id from music.channels where generation = %s and status = 'approved' for share
+            """, (generation,)):
+            return
+        await db.execute("""
+            insert into music.imports (generation, title, photo_url, archive_url)
+            values (%s, %s, %s, %s)
+            """, (generation, library.channel_title if library else "",
+                  str(library.photo_url) if library and library.photo_url else None,
+                  str(library.archive_url) if library and library.archive_url else None))
+        if library and library.tracks:
+            async with db.cursor() as cursor:
+                await cursor.executemany("""
+                    insert into music.import_tracks (generation, id, data) values (%s, %s, %s)
+                    """, [(generation, track.id, Jsonb(track.model_dump(mode="json"))) for track in library.tracks.values()])
+
+
+async def discover_page(tg, db, storage, channel, entity, prefix, deadline):
+    generation = channel["generation"]
+    state = await one(db, "select * from music.imports where generation = %s", (generation,))
+    if state is None:
+        return
+
+    # Start a new snapshot at the newest message, then resume older pages by message ID.
+    cycle = state["scan_started"] or (await one(db, "select now() as ts"))["ts"]
+    messages = [message async for message in tg.iter_messages(
+        entity, filter=InputMessagesFilterMusic, offset_id=state["scan_before"], limit=SCAN_PAGE,
+    )]
+    photo_id, photo_url = state["photo_id"], state["photo_url"]
+    if not state["scan_before"]:
+        current_photo = getattr(entity.photo, "photo_id", None)
+        if photo_id != current_photo or (current_photo is None and photo_url):
+            try:
+                photo = await tg.download_profile_photo(entity, file=bytes) if current_photo else None
+                if photo:
+                    key = f"{prefix}/avatar/{current_photo}.jpg"
+                    await asyncio.to_thread(storage.upload_bytes, key, photo, "image/jpeg")
+                    photo_id, photo_url = current_photo, storage.url(key)
+                elif current_photo is None:
+                    photo_id = photo_url = None
+            except Exception as error:
+                logger.warning("Telegram avatar import failed (%s)", type(error).__name__)
+
+    ids = [message.id for message in messages]
+    previous = {row["id"]: row for row in await rows(db, """
+        select id, document_id, data from music.import_tracks where generation = %s and id = any(%s)
+        """, (generation, ids))}
+    replaced = []
+    cursor = 0
+    processed = 0
+    for message in messages:
+        if processed and asyncio.get_running_loop().time() >= deadline:
+            break
+        cursor = message.id
+        processed += 1
+        if not message.file or not message.document:
+            continue
+        track, base = track_metadata(message, prefix)
+        prior = previous.get(message.id)
+        if prior and (prior["document_id"] == message.document.id or (
+            prior["document_id"] is None and (prior["data"].get("audio_url") or "").startswith(storage.url(base) + "/")
+        )):
+            saved = PublishedTrack.model_validate(prior["data"])
+            track.audio_url = saved.audio_url
+            track.cover_url, track.cover_version = saved.cover_url, saved.cover_version
+            track.cover = saved.cover
+            track.duration = track.duration or saved.duration
+        elif prior:
+            replaced.append(prior["data"])
+        if not track.cover and message.document.thumbs:
+            try:
+                async with asyncio.timeout(5):
+                    image = await download_telegram_media(tg, message)
+                    if isinstance(image, bytes) and image:
+                        key = f"{base}/cover.jpg"
+                        await asyncio.to_thread(storage.upload_bytes, key, image, "image/jpeg")
+                        track.cover_url, track.cover = AnyHttpUrl(storage.url(key)), True
+            except Exception as error:
+                logger.warning("Track thumbnail import failed (%s)", type(error).__name__)
+
+        await db.execute("""
+            insert into music.import_tracks as existing (generation, id, document_id, data, seen_at)
+            select generation, %s, %s, %s, %s from music.imports where generation = %s
+            on conflict (generation, id) do update set document_id = excluded.document_id,
+                data = excluded.data, seen_at = excluded.seen_at,
+                attempts = case when existing.document_id = excluded.document_id then existing.attempts else 0 end,
+                retry_at = case when existing.document_id = excluded.document_id then existing.retry_at else now() end
+            """, (message.id, message.document.id, Jsonb(track.model_dump(mode="json")), cycle, generation))
+
+    async with db.transaction():
+        more = processed < len(messages) or len(messages) == SCAN_PAGE
+        await db.execute("""
+            update music.imports set title = %s, photo_id = %s, photo_url = %s,
+                scan_before = %s, scan_started = %s,
+                scan_at = now() + case when %s then interval '0' else interval '30 minutes' end
+            where generation = %s
+            """, (entity.title, photo_id, photo_url, cursor if more else 0, cycle if more else None, more, generation))
+        if not more:
+            deleted = await rows(db, """
+                delete from music.import_tracks where generation = %s and seen_at is distinct from %s returning data
+                """, (generation, cycle))
+            replaced.extend(row["data"] for row in deleted)
+
+    retired_keys = {
+        storage.key(AnyHttpUrl(url)) for track in replaced for field in ("audio_url", "cover_url")
+        if (url := track.get(field)) and url.startswith(storage.url(prefix + "/tracks/"))
+    }
+    if retired_keys:
+        await asyncio.to_thread(storage.delete_objects, sorted(retired_keys))
+
+
+async def next_audio(tg, db, storage, cache, *, priority_only=False):
+    job = await one(db, f"""
+        with next as (
+            select t.generation, t.id
+            from music.import_tracks t join music.channels c using (generation)
+            where c.status = 'approved' and t.data->>'audio_url' is null and t.retry_at <= now()
+            and (not %s or t.requested_at is not null)
+            order by t.requested_at desc nulls last, t.id desc, t.generation limit 1
+            for update of t skip locked
+        )
+        update music.import_tracks t set attempts = least(t.attempts + 1, 8),
+            retry_at = now() + least(1800, 120 * (1 << t.attempts)) * interval '1 second'
+        from next, music.channels c
+        where t.generation = next.generation and t.id = next.id and c.generation = t.generation
+        returning {CHANNEL_FIELDS}, t.id as track_id, t.document_id, t.data
+        """, (priority_only,))
+    if not job:
+        return False
+    try:
+        entity = await telegram_entity(tg, db, job, cache)
+        message = await tg.get_messages(entity, ids=job["track_id"])
+        if message is None or not message.document or message.document.id != job["document_id"]:
+            # Reconcile a removed or replaced post on the next scan.
+            await db.execute("update music.imports set scan_at = now() where generation = %s", (job["generation"],))
+            return True
+
+        prefix = channel_prefix(job["id"], job["generation"])
+        _, base = track_metadata(message, prefix)
+        existing = await asyncio.to_thread(storage.list_objects, f"{base}/")
+        with TemporaryDirectory(prefix="ttv-track-") as directory:
+            track = await publish_track(tg, message, storage, existing, prefix, Path(directory),
+                                        PublishedTrack.model_validate(job["data"]))
+        await db.execute("""
+            update music.import_tracks set data = %s, attempts = 0, requested_at = null, retry_at = now()
+            where generation = %s and id = %s and document_id = %s
+            """, (Jsonb(track.model_dump(mode="json")), job["generation"], job["track_id"], job["document_id"]))
+    except Exception as error:
+        logger.warning("Telegram audio import failed (%s)", type(error).__name__)
+    return True
+
+
+async def maintain_storage(db, storage, *, archive_limit):
+    retired = await one(db, "select channel_id, generation from music.media_deletions limit 1")
+    if retired:
+        prefix = channel_prefix(retired["channel_id"], retired["generation"]) + "/"
+        objects = await asyncio.to_thread(storage.list_objects, prefix)
+        await asyncio.to_thread(storage.delete_objects, list(objects))
+        await db.execute("delete from music.media_deletions where generation = %s", (retired["generation"],))
+
+    if datetime.now(UTC).minute < 2:
+        for table in ("auth_limits", "sessions", "email_links"):
+            await db.execute(f"delete from music.{table} where expires_at <= now()")
+
+    archive = await one(db, """
+        select c.id, i.generation, i.archive_url from music.imports i join music.channels c using (generation)
+        cross join lateral (
+            select count(*) as total,
+                count(*) filter (where t.data->>'audio_url' is null) as pending,
+                sum((t.data->>'size')::bigint) as bytes
+            from music.import_tracks t where t.generation = i.generation
+        ) stats
+        where c.status = 'approved' and c.tier = 'featured'
+        and i.scan_started is null and i.scan_at > now() and stats.total > 0 and stats.pending = 0
+        and (%s::bigint is null or (i.archive_check_at <= now() and stats.bytes <= %s))
+        order by i.archive_check_at limit 1
+        """, (archive_limit, archive_limit))
+    if archive is None:
+        return
+    await db.execute("""
+        update music.imports set archive_check_at = now() + interval '30 minutes' where generation = %s
+        """, (archive["generation"],))
+    entries = await rows(db, "select data from music.import_tracks where generation = %s", (archive["generation"],))
+    tracks = {track.id: track for entry in entries if (track := PublishedTrack.model_validate(entry["data"])).audio_url}
+    prefix = channel_prefix(archive["id"], archive["generation"])
+    if any(not str(track.audio_url).startswith(storage.url(prefix + "/tracks/")) for track in tracks.values()):
+        raise ValueError("Track belongs to a different storage prefix")
+    await asyncio.to_thread(storage.check_private, "ttv-music")
+    existing = await asyncio.to_thread(storage.list_objects, prefix + "/archives/")
+    with TemporaryDirectory(prefix="ttv-archive-") as directory:
+        url = await asyncio.to_thread(publish_archive, storage, tracks, existing, prefix, archive["id"], Path(directory))
+    await db.execute("update music.imports set archive_url = %s where generation = %s", (url, archive["generation"]))
+    cutoff = datetime.now(UTC) - timedelta(minutes=20)
+    keep = {url, archive["archive_url"]}
+    stale = [key for key, obj in existing.items() if obj.last_modified < cutoff and storage.url(key) not in keep]
+    if stale:
+        await asyncio.to_thread(storage.delete_objects, stale)
+
+
+async def collect_once(*, serverless=True):
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    dsn = os.environ["SUPABASE_SYNC_DB_URL"]
+    async with await psycopg.AsyncConnection.connect(
+        dsn, autocommit=True, prepare_threshold=None, row_factory=dict_row, connect_timeout=5,
+    ) as db:
+        if not (await one(db, "select pg_try_advisory_lock(%s) as locked", (LOCK,)))["locked"]:
+            return {"busy": True}
+        channel = await one(db, f"""
+            select {CHANNEL_FIELDS} from music.channels c left join music.imports i using (generation)
+            where c.status = 'approved' and (i.scan_at is null or i.scan_at <= now())
+            order by i.scan_at nulls first, c.id limit 1
+            """)
+        audio_due = await one(db, """
+            select 1 from music.import_tracks t join music.channels c using (generation)
+            where c.status = 'approved' and t.data->>'audio_url' is null and t.retry_at <= now() limit 1
+            """)
+        transferred = 0
+        with collector_bucket() as storage:
+            if channel or audio_due:
+                await asyncio.to_thread(storage.check_private, "ttv-music")
+                tg = TelegramClient(
+                    StringSession(os.environ["TG_SESSION"]), int(os.environ["API_ID"]), os.environ["API_HASH"],
+                    receive_updates=False, timeout=8, connection_retries=1, request_retries=1, flood_sleep_threshold=0,
+                )
+                cache = {}
+                try:
+                    await tg.connect()
+                    if not await tg.is_user_authorized():
+                        raise RuntimeError("Telegram session is unauthorized")
+                    if audio_due and await next_audio(tg, db, storage, cache, priority_only=True):
+                        transferred += 1
+                    if channel and loop.time() - started < 45:
+                        try:
+                            # Give other channels a turn even when this Telegram source keeps failing.
+                            prefix = channel_prefix(channel["id"], channel["generation"])
+                            if not await one(db, "select 1 from music.imports where generation = %s", (channel["generation"],)):
+                                await seed_import(db, storage, channel, prefix)
+                            await db.execute("""
+                                update music.imports set scan_at = now() + interval '5 minutes' where generation = %s
+                                """, (channel["generation"],))
+                            entity = await telegram_entity(tg, db, channel, cache)
+                            await discover_page(tg, db, storage, channel, entity, prefix, started + 30)
+                        except Exception as error:
+                            logger.warning("Telegram metadata import failed (%s)", type(error).__name__)
+                    while loop.time() - started < 45 and await next_audio(tg, db, storage, cache):
+                        transferred += 1
+                finally:
+                    await tg.disconnect()
+            if loop.time() - started < 45:
+                await maintain_storage(db, storage, archive_limit=64 * 1024**2 if serverless else None)
+        return {"busy": False, "discovery": bool(channel), "audio_attempts": transferred}
+
+
+if __name__ == "__main__":
+    print(asyncio.run(collect_once(serverless=False)))

@@ -8,3 +8,6 @@ qrcode[png]>=8.2,<9
 boto3>=1.36,<2
 psycopg[binary,pool]>=3.2,<4
 email-validator>=2,<3
+telethon>=1.46,<2
+mutagen>=1.47,<2
+Pillow>=11,<13

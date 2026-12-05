@@ -1,9 +1,11 @@
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock, call, patch
 
 from botocore.exceptions import ReadTimeoutError
+from telethon import errors
 from telethon.tl.types import Channel
 
 from library import Library
@@ -82,3 +84,61 @@ class ArchiveTest(unittest.IsolatedAsyncioTestCase):
             await sync_library(tg, storage, name, Path("."), featured=True)
             build.assert_called_once()
             self.assertEqual(str(Library.model_validate_json(storage.upload_bytes.call_args.args[1]).archive_url), zip_url)
+
+
+class TelegramDownloadTest(unittest.IsolatedAsyncioTestCase):
+    async def sync_with_timeout(self, *, timeout_on_cover):
+        tg = Mock()
+        storage = Mock()
+        storage.list_objects.return_value = {}
+        if not timeout_on_cover:
+            storage.list_objects.return_value = {"ttv-music/playlist/index.json": Mock()}
+            storage.read_index.return_value = Library(channel="playlist", channel_title="Playlist", tracks={})
+        storage.url.side_effect = lambda key: f"https://storage.example/music/{key}"
+        entity = Mock(spec=Channel, title="Playlist")
+        messages = [Mock(id=i, date=datetime(2026, 12, 1, tzinfo=UTC)) for i in (1, 2)]
+        for message in messages:
+            message.document.id = message.id
+            message.document.thumbs = [Mock(w=200, h=200)] if timeout_on_cover and message.id == 1 else []
+            message.file.configure_mock(ext=".mp3", title=f"Track {message.id}", performer="", duration=1,
+                                        size=5, mime_type="audio/mpeg")
+
+        async def iter_messages(*args, **kwargs):
+            for message in messages:
+                yield message
+
+        async def download(message, *, file, thumb, progress_callback):
+            if message.id == 1 and (thumb is not None) == timeout_on_cover:
+                raise errors.TimeoutError(request=None)
+            Path(file).write_bytes(b"audio")
+            return file
+
+        tg.iter_messages = iter_messages
+        tg.download_media = AsyncMock(side_effect=download)
+        tg.download_profile_photo = AsyncMock(return_value=None)
+        with (
+            TemporaryDirectory() as workspace,
+            patch("scripts.sync_library.asyncio.sleep", new_callable=AsyncMock),
+            patch("scripts.sync_library.read_embedded_cover", return_value=None),
+        ):
+            args = (tg, storage, "playlist", Path(workspace))
+            if timeout_on_cover:
+                await sync_library(*args, featured=False, entity=entity)
+            else:
+                with self.assertRaisesRegex(RuntimeError, "Telegram audio download failed for 1 track"):
+                    await sync_library(*args, featured=True, entity=entity)
+        return storage
+
+    async def test_stages_later_tracks_but_preserves_the_index_when_audio_times_out(self):
+        storage = await self.sync_with_timeout(timeout_on_cover=False)
+        self.assertEqual(storage.upload_file.call_count, 1)
+        self.assertIn("/tracks/2-2/", storage.upload_file.call_args.args[0])
+        storage.upload_bytes.assert_not_called()
+        storage.delete_objects.assert_not_called()
+
+    async def test_publishes_audio_when_only_the_thumbnail_times_out(self):
+        storage = await self.sync_with_timeout(timeout_on_cover=True)
+        self.assertEqual(storage.upload_file.call_count, 2)
+        index = Library.model_validate_json(storage.upload_bytes.call_args.args[1])
+        self.assertEqual(set(index.tracks), {1, 2})
+        self.assertIsNone(index.tracks[1].cover_url)

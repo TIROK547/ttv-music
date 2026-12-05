@@ -131,7 +131,10 @@ let followRevision = 0;
 let favs = new Set(LS.get("favs", []));
 const knownDurations = LS.get("durations", {});
 const activeChannels = () => [...follows].filter(([id, selected]) => selected && channels.has(id)).map(([id]) => id);
-const queueTracks = () => playlistTracks ? playlistTracks.map(byId).filter(Boolean) : playlistChannel ? T.filter((track) => track.channel === playlistChannel) : V;
+const queueTracks = () => (
+  playlistTracks ? playlistTracks.map(byId) :
+    playlistChannel ? T.filter((track) => track.channel === playlistChannel) : V
+).filter((track) => track && track.ready !== false);
 const trackKey = (t) => t.channel + ":" + t.id;
 const mediaBase = CFG.accounts ? "/api/media" : "/api";
 const mediaUrl = (kind, key) => {
@@ -164,12 +167,12 @@ const esc = (s) =>
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c],
   );
 let tt;
-const toast = (m) => {
+const toast = (m, duration = 1400) => {
   const t = $("#toast");
   t.textContent = m;
   t.classList.add("show");
   clearTimeout(tt);
-  tt = setTimeout(() => t.classList.remove("show"), 1400);
+  tt = setTimeout(() => t.classList.remove("show"), duration);
 };
 
 /* ---------- theme switching ---------- */
@@ -331,9 +334,60 @@ function selectPlayingTrack(track, fromHist) {
   deck(track);
 }
 
-function play(id, fromHist) {
+let waitingForTrack;
+
+function cancelTrackWait() {
+  waitingForTrack?.abort();
+  waitingForTrack = null;
+  $("#import-notice").hidden = true;
+}
+
+$("#cancel-track-wait").onclick = cancelTrackWait;
+
+async function waitForTrack(track, fromHist) {
+  cancelTrackWait();
+  const waiting = new AbortController();
+  waitingForTrack = waiting;
+  $("#import-message").textContent = `Preparing “${track.title}” for playback…`;
+  $("#import-notice").hidden = false;
+  const url = mediaUrl("availability", track.id);
+  try {
+    let method = "POST";
+    const expires = Date.now() + 180000;
+    while (Date.now() < expires && !waiting.signal.aborted) {
+      const response = await fetch(url, {
+        method, signal: waiting.signal, cache: "no-store",
+        headers: method === "POST" ? { "X-TTV-Request": "1" } : { "X-Poll": "1" },
+      });
+      if (!response.ok) throw new Error();
+      const { ready } = await response.json();
+      if (waiting.signal.aborted || !byId(track.id)) return;
+      if (ready) {
+        byId(track.id).ready = true;
+        play(track.id, fromHist, true);
+        void load(true);
+        return;
+      }
+      method = "GET";
+      await new Promise((resolve) => setTimeout(resolve, 4000));
+    }
+    if (!waiting.signal.aborted) toast("Import is still running. Tap the track to check again.", 4000);
+  } catch {
+    if (!waiting.signal.aborted) toast("Could not check the import. Tap the track to retry.", 4000);
+  } finally {
+    if (waitingForTrack === waiting) cancelTrackWait();
+  }
+}
+
+function play(id, fromHist, imported = false) {
   const track = byId(id);
   if (!track) return;
+  if (track.ready === false) {
+    unlock();
+    void waitForTrack(track, fromHist);
+    return;
+  }
+  cancelTrackWait();
   finishFade();
   stopListening(au);
   initAudio();
@@ -351,7 +405,9 @@ function play(id, fromHist) {
   }
   pre = null;
   selectPlayingTrack(track, fromHist);
-  au.play().catch(() => {});
+  au.play().catch((error) => {
+    if (imported && error.name === "NotAllowedError" && cur === id) toast("Track is ready. Press Play to listen.", 4000);
+  });
 }
 
 let fade = null, fadeFailed = false;
@@ -435,6 +491,7 @@ function deck(t) {
   $("#du").textContent = durationLabel(au.duration > 0 && Number.isFinite(au.duration) ? au.duration : durationOf(t));
   $("#src").innerHTML = channelLink(t.channel, false);
   $("#np-download").href = mediaUrl("download", t.id);
+  $("#np-download").hidden = t.ready === false;
   updateNowFollow();
   markExplore?.();
   document.title = t.title + " · " + CFG.name;
@@ -519,7 +576,7 @@ function pickNext() {
 function preload() {
   if (fade || navigator.connection?.saveData) return;
   const id = pickNext();
-  if (id == null || id === cur || (pre && pre.id === id)) return;
+  if (id == null || id === cur || byId(id)?.ready === false || (pre && pre.id === id)) return;
   const o = A[1 - ai];
   o.src = mediaUrl("stream", id);
   o.preload = "auto";
@@ -547,7 +604,11 @@ function thumbnail(t, playable = false) {
 }
 
 const isActiveTrack = (id) => cur === id && !!au.getAttribute("src") && !au.error;
-const trackActionLabel = (t) => (isActiveTrack(t.id) ? "Open player for " : "Play ") + t.title;
+const trackActionLabel = (t) => (
+  isActiveTrack(t.id) ? "Open player for " : t.ready === false ? "Prepare and play " : "Play "
+) + t.title;
+const trackTitle = (track) => `<span class="track-label"><span dir="auto">${esc(track.title)}</span>${track.ready === false
+  ? '<small>Audio pending</small>' : ""}</span>`;
 
 function render() {
   const q = $("#q").value.trim().toLowerCase();
@@ -568,7 +629,7 @@ function render() {
   $("#list").innerHTML = V.map((t) => {
     const favorite = favs.has(t.id);
     return `<li data-id="${t.id}" class="track-grid${t.id === cur ? " cur" : ""}">
-      <button class="track-play" type="button" aria-label="${esc(trackActionLabel(t))}">${thumbnail(t, true)}<span dir="auto">${esc(t.title)}</span></button>
+      <button class="track-play" type="button" aria-label="${esc(trackActionLabel(t))}">${thumbnail(t, true)}${trackTitle(t)}</button>
       <span class="track-source"><span dir="auto">${esc(t.artist || "Unknown artist")}</span><span>${esc(channelInfo.get(t.channel)?.invite_only ? channelName(t.channel) : "@" + t.channel)}</span></span>
       <span class="track-time">${durationLabel(durationOf(t))}</span>
       <button class="mini" data-f aria-label="Favorite" aria-pressed="${favorite}">${ic("heart", favorite)}</button>
@@ -782,7 +843,7 @@ A.forEach((a) => {
       playCounted = false;
       a.currentTime = 0;
       a.play().catch(() => {});
-    } else step(1);
+    } else if (!waitingForTrack) step(1);
   });
   a.ontimeupdate = g(() => {
     updateLyricLine(a.currentTime);
@@ -1129,7 +1190,7 @@ function openFullPlayer(opener) {
   if (fullPlayer.open) return;
   fullPlayerOpener = opener;
   playerOrigin = playerClipFrom(playerDock.contains(opener) ? playerDock : opener);
-  $(".full-player-content").append(nowPanel, playerDock, $("#toast"));
+  $(".full-player-content").append(nowPanel, playerDock, $("#import-notice"), $("#toast"));
   fullPlayer.showModal();
   refreshLyrics();
   fullPlayer.scrollTop = 0;
@@ -1175,7 +1236,7 @@ fullPlayer.addEventListener("close", () => {
   playerClosing = false;
   panelHome.append(nowPanel);
   fullPlayer.before(playerDock);
-  document.body.append($("#toast"));
+  document.body.append($("#import-notice"), $("#toast"));
   const opener = fullPlayerOpener.getClientRects().length ? fullPlayerOpener : dockExpand;
   opener.focus({ preventScroll: true });
 });
@@ -1847,6 +1908,7 @@ function openTrackMenu(track, opener) {
   menuTrack = track;
   $("#track-menu-title").textContent = track.title;
   $("#track-download").href = mediaUrl("download", track.id);
+  $("#track-download").hidden = track.ready === false;
   $("#queue-next-label").textContent = queuedNext === track.id ? "Remove from next" : "Play next";
   trackMenu.showModal();
   menuAnchor = opener;
@@ -1897,7 +1959,7 @@ function renderSharedTrack() {
     ? "Could not load the shared track. Try again."
     : lastTrackList === undefined ? "Loading…" : "This shared track is unavailable.";
   $("#shared-details").textContent = track
-    ? [track.artist, "@" + track.channel].filter(Boolean).join(" · ")
+    ? [track.artist, "@" + track.channel, track.ready === false ? "Audio pending" : ""].filter(Boolean).join(" · ")
     : message;
   $(".shared-actions").hidden = !track;
 }
@@ -1962,6 +2024,7 @@ let pendingListeningSave;
 const dayKey = (date) => [date.getFullYear(), date.getMonth() + 1, date.getDate()].join("-");
 
 function clearPlayer() {
+  cancelTrackWait();
   stopListening(au);
   finishFade();
   A.forEach(releaseAudio);

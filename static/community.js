@@ -6,14 +6,14 @@ let authReadVersion = 0;
 let adminReadVersion = 0;
 
 async function communityApi(path, method = "GET", body, keepalive = false) {
-  const json = body === undefined ? undefined : JSON.stringify(body);
+  const json = body === undefined || body instanceof Blob ? undefined : JSON.stringify(body);
   const headers = { "X-TTV-Request": "1" };
   if (account) headers["X-TTV-Listener"] = account.id;
   if (json !== undefined) headers["Content-Type"] = "application/json";
   let response;
   try {
     response = await fetch("/api" + path, {
-      method, headers, body: json, cache: "no-store", keepalive: keepalive && json?.length < 40000,
+      method, headers, body: json ?? body, cache: "no-store", keepalive: keepalive && json?.length < 40000,
     });
   } catch {
     throw new Error("Could not connect. Try again when you're online.");
@@ -109,10 +109,21 @@ async function refreshHistory() {
   }
 }
 
+$("#profile-photo").onerror = ({ target }) => { target.hidden = true; };
+
 function updateProfileIdentity() {
   const name = account?.display_name || account?.username || "Guest profile";
   $("#profile-title").textContent = name;
-  $("#profile-initial").textContent = ([...name][0] || "G").toUpperCase();
+  $("#profile-initial span").textContent = ([...name][0] || "G").toUpperCase();
+  const photo = $("#profile-photo");
+  const source = account?.avatar_revision && `/api/account/avatar?v=${account.avatar_revision}`;
+  if (source && photo.getAttribute("src") !== source) {
+    photo.hidden = false;
+    photo.src = source;
+  } else if (!source) {
+    photo.hidden = true;
+    photo.removeAttribute("src");
+  }
   $("#profile-identity").textContent = account ? `@${account.username}` : "Listening on this device";
   $("#profile-storage").textContent = account
     ? `Synced to your account${accountHistory.length === 200 ? " · latest 200 sessions" : ""}.`
@@ -247,7 +258,7 @@ function feedRow(track, item, plain = false) {
   const liked = favs.has(track.id);
   const following = follows.has(item.id);
   return `<li data-id="${esc(track.id)}" class="track-grid${track.id === cur ? " cur" : ""}">
-    <button class="track-play" type="button" data-feed-play="${esc(track.id)}" aria-label="${esc(trackActionLabel(track))}">${thumbnail(track, true)}<span dir="auto">${esc(track.title)}</span></button>
+    <button class="track-play" type="button" data-feed-play="${esc(track.id)}" aria-label="${esc(trackActionLabel(track))}">${thumbnail(track, true)}${trackTitle(track)}</button>
     <span class="track-source"><span dir="auto">${esc(track.artist || "Unknown artist")}</span>
       ${plain ? "" : `<span><a href="#explore/${item.id}">@${item.id}</a><i class="sep"> · </i><button class="follow-btn" type="button" data-follow="${item.id}" aria-pressed="${following}" aria-label="${following ? "Unfollow" : "Follow"} @${item.id}">${following ? "Following" : "Follow"}</button></span>`}</span>
     <span class="track-time">${durationLabel(durationOf(track))}</span>
@@ -472,6 +483,13 @@ const usernameField = (value = "") => `<label>Username<input name="username" val
 const submit = (text) => `<button class="btn primary" type="submit">${text}</button>`;
 const accountParams = () => new URLSearchParams(location.hash.match(/^#account\?(.*)$/)?.[1]);
 
+function avatarFields(custom, resetLabel) {
+  return `<label>Profile image<input name="image" type="file" accept="image/jpeg,image/png,image/webp">
+      <small>JPEG, PNG or WebP up to 2 MB</small></label>
+    <div class="collection-actions">${submit("Upload image")}
+      ${custom ? `<button class="btn" type="submit" value="remove" formnovalidate>${resetLabel}</button>` : ""}</div>`;
+}
+
 function renderAccount() {
   const content = $("#account-content");
   const intro = $("#account-intro");
@@ -516,10 +534,11 @@ function renderAccount() {
   controls.innerHTML = `
     <section class="settings-section">
       <p id="profile-edit-status" role="status"></p>
-      <details id="profile-editor"><summary>Display name</summary>
+      <details id="profile-editor"><summary>Edit profile</summary>
         <form class="fields" data-account-action="profile">
           <label>Display name<input name="display_name" value="${esc(account.display_name)}" maxlength="60" autocomplete="nickname"></label>${submit("Save display name")}
         </form>
+        <form class="fields avatar-fields" data-account-action="avatar">${avatarFields(account.avatar_revision, "Remove image")}</form>
       </details>
     </section>
     <section class="settings-section"><h2>Your channels</h2>
@@ -534,7 +553,14 @@ function renderAccount() {
         <div class="collection-actions">
           ${item.status === "approved" && !item.invite_only ? `<button type="button" class="btn" data-channel-visibility="${item.visibility === "private" ? "public" : "private"}" data-channel="${item.id}">Make ${item.visibility === "private" ? "public" : "private"}</button>` : ""}
           <button type="button" class="btn" data-remove-channel="${item.id}">Remove</button>
-        </div></li>`).join("")}</ul>
+        </div>
+        ${item.status === "approved" ? `<details class="channel-avatar-editor">
+          <summary>Channel image</summary>
+          <form class="fields avatar-fields" data-account-action="channel-avatar" data-channel="${item.id}">
+            ${avatarFields(item.avatar_revision, "Use Telegram image")}
+          </form>
+        </details>` : ""}
+        </li>`).join("")}</ul>
     </section>`;
 }
 
@@ -590,8 +616,8 @@ async function submitAccount(event) {
   const form = event.target;
   const action = form.dataset.accountAction;
   const inSettings = currentTarget.id === "account-settings-content";
-  const status = inSettings ? "#account-settings-status" : action === "profile" ? "#profile-edit-status"
-    : action === "request" ? "#channel-request-status" : "#account-status";
+  const status = inSettings ? "#account-settings-status" : ["profile", "avatar"].includes(action) ? "#profile-edit-status"
+    : ["request", "channel-avatar"].includes(action) ? "#channel-request-status" : "#account-status";
   const fields = Object.fromEntries(new FormData(form));
   const button = event.submitter || form.querySelector("[type=submit]");
   if (action === "delete" && !confirm("Permanently delete your account and its channels?")) return;
@@ -615,6 +641,15 @@ async function submitAccount(event) {
     } else if (action === "profile") {
       await communityApi("/account/profile", "PATCH", fields);
       message = "Display name saved.";
+    } else if (action === "avatar" || action === "channel-avatar") {
+      const remove = button.value === "remove";
+      const channelImage = action === "channel-avatar";
+      const path = channelImage ? `/channels/${form.dataset.channel}/avatar` : "/account/avatar";
+      if (!remove && (!fields.image?.size || fields.image.size > 2 * 1024 * 1024)) {
+        throw new Error("Choose an image up to 2 MB.");
+      }
+      await communityApi(path, remove ? "DELETE" : "PUT", remove ? undefined : fields.image);
+      message = remove ? (channelImage ? "Telegram channel image restored." : "Profile image removed.") : "Image saved.";
     } else if (action === "username") {
       await communityApi("/account/username", "PUT", fields);
       LS.set("account_changed", Date.now());
@@ -668,10 +703,14 @@ async function submitAccount(event) {
         setStatus("#channel-request-status", "Account created. You can now request a channel.");
         $("#channel-request").focus();
       }
-      if (action === "profile" && notice) {
-        const editor = $("#profile-controls details");
-        editor.open = true;
-        editor.querySelector("summary").focus();
+      if (["profile", "avatar", "channel-avatar"].includes(action) && notice) {
+        const editor = (action === "channel-avatar"
+          ? $(`[data-account-action="channel-avatar"][data-channel="${form.dataset.channel}"]`)?.closest("details")
+          : $("#profile-editor"));
+        if (editor) {
+          editor.open = true;
+          editor.querySelector("summary").focus();
+        }
       }
     }
   } catch (error) {
@@ -884,3 +923,10 @@ setInterval(() => {
     void refreshHomeWeek();
   }
 }, 300000);
+
+setInterval(() => {
+  if (CFG.accounts && !document.hidden &&
+      (T.some((track) => track.ready === false) || [...channelInfo.values()].some((channel) => channel.importing))) {
+    void load(true);
+  }
+}, 15000);

@@ -3,8 +3,8 @@
   "framework": "fastapi",
   "functions": {
     "app.py": {
-      "includeFiles": "{static,templates}/**",
-      "maxDuration": 30
+      "includeFiles": "{static,templates,scripts}/**",
+      "maxDuration": 120
     }
   }
 }

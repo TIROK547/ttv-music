@@ -173,13 +173,13 @@
 
         <section class="subpage" id="page-profile" aria-labelledby="profile-title" hidden>
           <header class="page-head profile-header">
-            <span class="profile-initial" id="profile-initial" aria-hidden="true">G</span>
+            <span class="profile-initial" id="profile-initial" aria-hidden="true"><span>G</span><img id="profile-photo" alt="" hidden></span>
             <div><h1 id="profile-title" tabindex="-1">Guest profile</h1>
               <p id="profile-identity">Listening on this device</p>
               <p id="profile-storage"></p>
             </div>
             <div class="profile-actions" id="profile-actions" hidden>
-              <button type="button" class="btn" id="profile-edit">Edit display name</button>
+              <button type="button" class="btn" id="profile-edit">Edit profile</button>
               <button type="button" class="btn" id="profile-channels">Your channels</button>
             </div>
           </header>
@@ -442,6 +442,10 @@
       </figure>
       <p id="qr-status" role="status"></p>
     </dialog>
+    <div id="import-notice" hidden>
+      <span id="import-message" role="status"></span>
+      <button id="cancel-track-wait" class="btn" type="button">Cancel</button>
+    </div>
     <div id="toast" role="status"></div>
   </body>
 </html>
