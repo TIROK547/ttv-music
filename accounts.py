@@ -659,12 +659,12 @@ async def admin_save_channel(channel: ChannelId, body: ChannelEdit, request: Req
             raise HTTPException(404, "Owner not found.")
         if request.method == "PATCH":
             current = await one(db, f"""
-                select owner_id, {INVITE_ONLY} as invite_only from music.channels where id = %s for update
+                select {INVITE_ONLY} as invite_only from music.channels where id = %s for update
                 """, (channel,))
             if not current:
                 raise HTTPException(404, "Channel not found.")
-            if current["invite_only"] and (body.visibility != "private" or body.owner_id != current["owner_id"]):
-                raise HTTPException(400, "Invite-only channels stay private to the requesting account.")
+            if current["invite_only"] and body.visibility != "private":
+                raise HTTPException(400, "Invite-only channels must stay private.")
         fields = (body.title, body.owner_id, body.status, body.visibility, body.tier, channel)
         if request.method == "POST":
             if not await one(db, """

@@ -787,12 +787,12 @@ function adminChannelForm(channel, users) {
   return `<form class="fields admin-fields" data-admin-channel="${id}">
     ${id ? "" : '<label>Public Telegram username or link<input name="channel" required maxlength="130"></label>'}
     <label>Title override<input name="title" value="${esc(title)}" maxlength="100"></label>
-    ${inviteOnly ? `<input type="hidden" name="owner_id" value="${owner}"><input type="hidden" name="visibility" value="private">
-      <p>Only the requester can listen. The sync account must already be a channel member.
+    <label>Owner<select name="owner_id" ${inviteOnly ? "required" : ""}>${inviteOnly ? "" : '<option value="">Site-owned</option>'}${users.map((user) =>
+      `<option value="${user.id}" ${user.id === owner ? "selected" : ""}>@${user.username}</option>`).join("")}</select></label>
+    ${inviteOnly ? `<input type="hidden" name="visibility" value="private">
+      <p>Only the selected owner can listen. The sync account must already be a channel member.
       ${invite ? `<a href="https://t.me/+${encodeURIComponent(invite)}" target="_blank" rel="noopener noreferrer">Open Telegram invite</a>` : ""}</p>`
-      : `<label>Owner<select name="owner_id"><option value="">Site-owned</option>${users.map((user) =>
-        `<option value="${user.id}" ${user.id === owner ? "selected" : ""}>@${user.username}</option>`).join("")}</select></label>
-      ${options("visibility", ["public", "private"], visibility)}`}
+      : options("visibility", ["public", "private"], visibility)}
     ${options("status", ["pending", "approved", "rejected"], status)}
     ${options("tier", ["normal", "featured"], tier)}
     <div class="collection-actions">${submit(id ? "Save channel" : "Add channel")}

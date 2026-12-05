@@ -175,7 +175,7 @@ class AccountsTest(unittest.TestCase):
         path = "/api/admin/channels/" + self.channel
         settings = {"owner_id": owner, "status": "approved", "tier": "normal", "visibility": "private"}
         self.request("PATCH", path, 400, {**settings, "visibility": "public"})
-        self.request("PATCH", path, 400, {**settings, "owner_id": fan})
+        self.request("PATCH", path, 400, {**settings, "owner_id": None})
         self.request("PATCH", path, 200, settings)
 
         entity = Mock(spec=Channel, id=1_000_000 + int(uuid4().hex[:8], 16), title="Private playlist", broadcast=True)
@@ -222,6 +222,15 @@ class AccountsTest(unittest.TestCase):
             self.as_user(token)
             self.assertNotIn(self.channel, self.request("GET", "/api/catalog", 200).text)
             self.request("GET", media, 404)
+
+        self.as_user(admin_token)
+        self.request("PATCH", path, 200, {**settings, "owner_id": fan})
+        self.as_user(fan_token)
+        self.assertIn(self.channel, self.request("GET", "/api/catalog", 200).text)
+        self.request("GET", media, 307)
+        self.as_user(owner_token)
+        self.assertNotIn(self.channel, self.request("GET", "/api/catalog", 200).text)
+        self.request("GET", media, 404)
 
     def test_privacy_tracking_recovery_and_deletion(self):
         owner, owner_token = self.sign_up("owner")
