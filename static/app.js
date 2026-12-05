@@ -84,6 +84,7 @@ const IC = {
   expand: ["M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"],
   minimize: ["m5 9 7 7 7-7"],
   more: ["M5 12h.01M12 12h.01M19 12h.01"],
+  block: ["M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM5 5l14 14"],
   share: ["M16 5a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0m0 14a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M3 12a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0m5-1 8-5m-8 7 8 5"],
   dl: ["M12 3v12m0 0-4-4m4 4 4-4M4 21h16"],
   vol: ["M4 9v6h4l5 4V5L8 9H4zM16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"],
@@ -124,17 +125,26 @@ const S = {
 let legacyChannel = CFG.legacyChannel;
 const channels = new Map(CFG.channels.map(({ id, title }) => [id, title]));
 const channelInfo = new Map(CFG.channels.map((channel) => [channel.id, channel]));
-let account = null, playlistChannel = null, playlistTracks = null, channelFilter = "";
+let account = null, playlistChannel = null, playlistTracks = null;
 let guestFollows = LS.get("follows", null);
 let follows = new Map();
 let followRevision = 0;
+const channelSelections = new Map();
 let favs = new Set(LS.get("favs", []));
+const blacklist = { track: new Map(), artist: new Map() };
+let blacklistRevision = 0;
+const blacklistText = (value) => {
+  const text = value.replaceAll("\0", "").trim();
+  return text.length <= 500 ? text : [...text].slice(0, 500).join("");
+};
+const artistKey = (artist) => blacklistText(artist.normalize("NFKC").toLowerCase().replace(/\s+/g, " "));
+const isBlacklisted = (track) => blacklist.track.has(track.id) || blacklist.artist.has(track.artistKey);
 const knownDurations = LS.get("durations", {});
 const activeChannels = () => [...follows].filter(([id, selected]) => selected && channels.has(id)).map(([id]) => id);
 const queueTracks = () => (
   playlistTracks ? playlistTracks.map(byId) :
     playlistChannel ? T.filter((track) => track.channel === playlistChannel) : V
-).filter((track) => track && track.ready !== false);
+).filter((track) => track && track.ready !== false && !isBlacklisted(track));
 const trackKey = (t) => t.channel + ":" + t.id;
 const mediaBase = CFG.accounts ? "/api/media" : "/api";
 const mediaUrl = (kind, key) => {
@@ -151,6 +161,10 @@ let T = [],
   muted = false,
   E = 0;
 const byId = (id) => T.find((t) => t.id === id);
+const playable = (id) => {
+  const track = id == null ? null : byId(id);
+  return track && !isBlacklisted(track) ? track : null;
+};
 const fmt = (s) => {
   s = Math.floor(Number.isFinite(s) && s > 0 ? s : 0);
   const h = Math.floor(s / 3600),
@@ -337,7 +351,7 @@ function selectPlayingTrack(track, fromHist) {
 let waitingForTrack;
 
 function cancelTrackWait() {
-  waitingForTrack?.abort();
+  waitingForTrack?.controller.abort();
   waitingForTrack = null;
   $("#import-notice").hidden = true;
 }
@@ -347,7 +361,7 @@ $("#cancel-track-wait").onclick = cancelTrackWait;
 async function waitForTrack(track, fromHist) {
   cancelTrackWait();
   const waiting = new AbortController();
-  waitingForTrack = waiting;
+  waitingForTrack = { id: track.id, controller: waiting };
   $("#import-message").textContent = `Preparing “${track.title}” for playback…`;
   $("#import-notice").hidden = false;
   const url = mediaUrl("availability", track.id);
@@ -375,12 +389,12 @@ async function waitForTrack(track, fromHist) {
   } catch {
     if (!waiting.signal.aborted) toast("Could not check the import. Tap the track to retry.", 4000);
   } finally {
-    if (waitingForTrack === waiting) cancelTrackWait();
+    if (waitingForTrack?.controller === waiting) cancelTrackWait();
   }
 }
 
 function play(id, fromHist, imported = false) {
-  const track = byId(id);
+  const track = playable(id);
   if (!track) return;
   if (track.ready === false) {
     unlock();
@@ -550,13 +564,15 @@ function step(d) {
       au.currentTime = 0;
       return;
     }
-    const h = hist.pop();
-    if (h !== undefined && byId(h)) return play(h, true);
+    while (hist.length) {
+      const previous = playable(hist.pop());
+      if (previous && (playlistTracks || playlistChannel || follows.get(previous.channel))) return play(previous.id, true);
+    }
   }
   play(nextId(d));
 }
 function pickNext() {
-  if (queuedNext !== null && byId(queuedNext)) return queuedNext;
+  if (playable(queuedNext)) return queuedNext;
   queuedNext = null;
   // the next track is decided early so it can be preloaded (and shown as "Up next")
   const queue = queueTracks();
@@ -583,10 +599,30 @@ function preload() {
   o.load();
   pre = { id };
 }
+function discardQueuedTracks(excluded) {
+  const excludes = (id) => {
+    if (id == null) return false;
+    const track = byId(id);
+    return !track || excluded(track);
+  };
+  if (excludes(queuedNext)) queuedNext = null;
+  if (excludes(waitingForTrack?.id)) cancelTrackWait();
+  if (excludes(pre?.id)) {
+    if (fade) finishFade();
+    else {
+      releaseAudio(A[1 - ai]);
+      pre = null;
+    }
+  }
+}
+function useLibraryQueue() {
+  playlistChannel = playlistTracks = null;
+  discardQueuedTracks((track) => !follows.get(track.channel));
+}
 function toggle() {
   if (!au.src || au.error) {
-    if (cur !== null && byId(cur)) play(cur);
-    else if (queuedNext !== null && byId(queuedNext)) play(queuedNext);
+    if (playable(cur)) play(cur);
+    else if (playable(queuedNext)) play(queuedNext);
     else if (V.length) play(V[0].id);
     return;
   }
@@ -613,9 +649,9 @@ const trackTitle = (track) => `<span class="track-label"><span dir="auto">${esc(
 function render() {
   const q = $("#q").value.trim().toLowerCase();
   const enabled = new Set(activeChannels());
-  const available = T.filter((t) => enabled.has(t.channel));
+  const available = T.filter((t) => enabled.has(t.channel) && !isBlacklisted(t));
   V = available.filter(
-    (t) => (!channelFilter || t.channel === channelFilter) && (!S.favOnly || favs.has(t.id)) &&
+    (t) => (!S.favOnly || favs.has(t.id)) &&
       `${t.title} ${t.artist} ${channelName(t.channel)} ${channelIdentity(channelInfo.get(t.channel) || { id: t.channel })}`.toLowerCase().includes(q),
   );
   const sorting = {
@@ -637,18 +673,20 @@ function render() {
     </li>`;
   }).join("");
   const unavailable = [...enabled].filter((id) => missingChannels.includes(id));
+  const hasFollows = !$("#library-channels").hidden;
   $("#st").textContent = [
     usingSavedList ? "Showing saved library." : "",
     loadError || (lastTrackList === undefined ? "Loading tracks…" :
       V.length ? (available.length === V.length ? "" : `${V.length} of ${available.length} tracks`) :
-      available.length ? "No tracks match." : "No tracks in the selected channels yet."),
+      available.length ? "No tracks match." : enabled.size ? "No tracks in the selected channels." :
+        hasFollows ? "Select channels to add tracks to your library." : "Follow a channel to add tracks to your library."),
     unavailable.length ? `Unavailable: ${unavailable.map((id) => "@" + id).join(", ")}` : "",
   ].filter(Boolean).join(" ");
   $("#stats").textContent = lastTrackList === undefined
     ? (loadError ? "Library unavailable" : "Loading library…")
     : `${available.length} ${available.length === 1 ? "track" : "tracks"} · ${enabled.size} ${enabled.size === 1 ? "channel" : "channels"}`;
   $("#retry").hidden = !loadError && !unavailable.length;
-  $("#library-explore").hidden = enabled.size > 0 || Boolean(loadError) || lastTrackList === undefined;
+  $("#library-explore").hidden = hasFollows || Boolean(loadError) || lastTrackList === undefined;
   renderNext();
   updateNowFollow();
   renderHome();
@@ -659,10 +697,12 @@ $("#list").onclick = (event) => {
   const { id } = action.closest("li").dataset;
   if (action.hasAttribute("data-f")) toggleFav(id);
   else if (action.hasAttribute("data-menu")) openTrackMenu(byId(id), action);
-  else if (isActiveTrack(id)) openFullPlayer(action);
   else {
-    playlistChannel = playlistTracks = null;
-    play(id);
+    useLibraryQueue();
+    if (isActiveTrack(id)) {
+      renderNext();
+      openFullPlayer(action);
+    } else play(id);
   }
 };
 document.addEventListener("error", (e) => {
@@ -1299,7 +1339,7 @@ $("#help").onclick = (e) => {
   if (e.target.id === "help") help(false);
 };
 addEventListener("keydown", (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey || $("#help").open || $("#share-dialog").open || $("#track-menu").open) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || $("dialog[open]:not(#full-player)")) return;
   if (e.target.matches("input,select")) {
     if (e.key === "Escape") e.target.blur();
     return;
@@ -1726,27 +1766,31 @@ function channelLink(id, icon) {
 }
 
 function showChannelOptions() {
-  const available = [...follows].filter(([id]) => channels.has(id));
-  $("#channel-options").innerHTML = available.map(([id, selected]) =>
-    `<label class="channel-option"><input type="checkbox" value="${esc(id)}" ${selected ? "checked" : ""}>
-      <span>${esc(channelInfo.get(id)?.invite_only ? channelName(id) : [channels.get(id), "@" + id].filter(Boolean).join(" · "))}</span>
-      <button type="button" class="chip" data-open="${esc(id)}">Open</button></label>`
-  ).join("");
+  const available = [...follows.keys()].filter((id) => channels.has(id));
+  const option = (id) => `<input type="checkbox" value="${esc(id)}"><span dir="auto">${esc(channelName(id))}</span>`;
+  $("#channel-options").innerHTML = available.map((id) => `<div class="channel-option">
+    <label>${option(id)}</label><a class="chip" href="#explore/${id}" aria-label="Open ${esc(channelName(id))}">Open</a></div>`).join("");
+  $("#library-channel-options").innerHTML = available.map((id) => `<label class="check-option">${option(id)}</label>`).join("");
+  $("#library-channels").hidden = !available.length;
   $("#channel-note").textContent = available.length ? "" : "Follow a channel to add it to your playlist.";
+  syncChannelOptions();
+}
+
+function syncChannelOptions() {
+  for (const input of $$("#channel-options input, #library-channel-options input")) {
+    const pending = channelSelections.get(input.value);
+    input.checked = pending?.checked ?? follows.get(input.value);
+    input.disabled = Boolean(pending);
+  }
+  const total = $("#library-channel-options").children.length;
+  $("#library-channel-summary").textContent = `Channels · ${activeChannels().length} of ${total}`;
 }
 
 const channelIdentity = (item) => item.invite_only ? "Private Telegram channel" : "@" + item.id;
 const channelName = (id) => channels.get(id) || channelIdentity(channelInfo.get(id) || { id });
 function updateChannelLinks() {
-  const active = activeChannels();
-  if (channelFilter && !active.includes(channelFilter)) channelFilter = "";
-  $("#channel-rail").innerHTML = active.map((id) =>
-    `<li><a href="#library" data-channel="${esc(id)}"${id === channelFilter ? ' aria-current="true"' : ""}>${ic("telegram")}<span>${esc(channelName(id))}</span></a></li>`).join("");
-  const filter = $("#channel-filter");
-  filter.hidden = active.length < 2;
-  filter.innerHTML = `<option value="">All channels</option>` + active.map((id) =>
-    `<option value="${esc(id)}">${esc(channelName(id))}</option>`).join("");
-  filter.value = channelFilter;
+  $("#channel-rail").innerHTML = [...follows.keys()].filter((id) => channels.has(id)).map((id) =>
+    `<li><a href="#explore/${id}">${ic("telegram")}<span>${esc(channelName(id))}</span></a></li>`).join("");
   const archived = [...channelInfo.values()].filter((channel) => channel.archive);
   $("#archive-empty").hidden = !!archived.length;
   $("#archive-links").innerHTML = archived.map(({ id }) =>
@@ -1754,43 +1798,31 @@ function updateChannelLinks() {
   ).join("");
 }
 
-function openChannel(id) {
-  channelFilter = id;
-  playlistChannel = playlistTracks = null;
-  updateChannelLinks();
-  render();
-}
-$("#channel-rail").onclick = (event) => {
-  const link = event.target.closest("[data-channel]");
-  if (!link) return;
-  openChannel(link.dataset.channel === channelFilter ? "" : link.dataset.channel);
-};
-$("#channel-filter").onchange = (event) => openChannel(event.target.value);
-$("#channel-options").onclick = (event) => {
-  const open = event.target.closest("[data-open]");
-  if (!open) return;
-  event.preventDefault();
-  openChannel(open.dataset.open);
-  location.hash = "#library";
-};
-$("#channel-options").onchange = async ({ target }) => {
+$("#library-channel-options").onchange = $("#channel-options").onchange = async ({ target }) => {
   const { value, checked } = target;
   const listener = account?.id;
-  target.disabled = true;
+  const focused = target === document.activeElement;
+  const selection = { checked };
+  channelSelections.set(value, selection);
+  syncChannelOptions();
   try {
     if (listener) await communityApi(`/follows/${value}`, "PATCH", { selected: checked });
-    if (account?.id !== listener) return;
+    if (channelSelections.get(value) !== selection || !follows.has(value)) return;
     follows.set(value, checked);
     followRevision++;
     if (!listener) saveGuestFollows();
-    playlistChannel = playlistTracks = null;
-    updateChannelLinks();
+    finishFade();
+    if (currentTrack && !follows.get(currentTrack.channel)) clearPlayer();
+    useLibraryQueue();
     render();
   } catch (error) {
-    target.checked = !checked;
-    $("#channel-note").textContent = error.message;
+    if (channelSelections.get(value) === selection) toast(error.message);
   } finally {
-    target.disabled = false;
+    if (channelSelections.get(value) === selection) {
+      channelSelections.delete(value);
+      syncChannelOptions();
+      if (focused && document.activeElement === document.body) target.focus({ preventScroll: true });
+    }
   }
 };
 
@@ -1861,12 +1893,13 @@ async function load(poll = false, force = false) {
         }
         LS.set("favs", [...favs]);
       }
-      T = items.map((t) => ({ ...t, id: trackKey(t) }));
+      T = items.map((t) => ({ ...t, id: trackKey(t), artistKey: artistKey(t.artist) }));
       lastTrackList = data;
       missingChannels = missing;
       loadError = "";
       if (!account) applyGuestFollows();
-      if (CFG.accounts && cur !== null && !byId(cur)) clearPlayer();
+      if (cur !== null && !playable(cur)) clearPlayer();
+      else discardQueuedTracks(isBlacklisted);
       showChannelOptions();
       updateChannelLinks();
       render();
@@ -1875,8 +1908,8 @@ async function load(poll = false, force = false) {
       if (cur === null) {
         const last = account ? null : LS.get("last", null);
         const key = typeof last === "number" ? legacyChannel + ":" + last : last;
-        const shared = byId(sharedKey);
-        const t = shared || byId(key);
+        const shared = playable(sharedKey);
+        const t = shared || playable(key);
         if (t && (shared || activeChannels().includes(t.channel))) {
           cur = t.id;
           deck(t);
@@ -1944,6 +1977,112 @@ $("#track-share").onclick = () => {
   openShare(menuTrack);
 };
 
+/* ---------- blacklist ---------- */
+const blacklistDialog = $("#blacklist-dialog");
+const blacklistArtist = $("#blacklist-artist");
+let blacklistTrack;
+
+function blacklistEntries() {
+  return Object.entries(blacklist).flatMap(([kind, entries]) =>
+    [...entries].map(([key, label]) => ({ kind, key, label })));
+}
+
+function loadBlacklist(entries) {
+  for (const list of Object.values(blacklist)) list.clear();
+  for (const { kind, key, label } of entries) blacklist[kind].set(key, label);
+  discardBlacklistedTracks();
+  renderBlacklist();
+}
+
+function discardBlacklistedTracks() {
+  if (currentTrack && isBlacklisted(currentTrack)) clearPlayer();
+  else discardQueuedTracks(isBlacklisted);
+}
+
+function renderBlacklist() {
+  const entries = blacklistEntries();
+  $("#blacklist-empty").hidden = Boolean(entries.length);
+  $("#blacklist-list").innerHTML = entries.map(({ kind, key, label }) => `<li>
+    <div class="collection-main"><span><strong dir="auto">${esc(label)}</strong><small>${kind === "artist" ? "Singer" : "Song"}</small></span></div>
+    <button type="button" class="btn" data-kind="${kind}" data-key="${esc(key)}" aria-label="Remove ${esc(label)} from blacklist">Remove</button>
+  </li>`).join("");
+}
+
+async function changeBlacklist(entries, remove = false) {
+  const listener = account?.id;
+  if (listener) await communityApi("/blacklist", remove ? "DELETE" : "PUT", remove ? entries[0] : entries);
+  if (account?.id !== listener) return false;
+  for (const { kind, key, label } of entries) {
+    if (remove) blacklist[kind].delete(key);
+    else blacklist[kind].set(key, label);
+  }
+  blacklistRevision++;
+  if (!listener) LS.set("blacklist", blacklistEntries());
+  if (!remove) {
+    blacklistDialog.close();
+    finishFade();
+  }
+  discardBlacklistedTracks();
+  renderBlacklist();
+  render();
+  renderExplore();
+  renderSharedTrack();
+  return true;
+}
+
+$("#track-blacklist").onclick = () => {
+  blacklistTrack = menuTrack;
+  trackMenu.close();
+  $("#blacklist-description").textContent = `Are you sure you want to blacklist “${blacklistTrack.title}”?`;
+  blacklistArtist.checked = false;
+  blacklistArtist.disabled = !blacklistTrack.artistKey;
+  $("#blacklist-artist-field").hidden = blacklistArtist.disabled;
+  $("#blacklist-artist-label").textContent = `Blacklist singer: ${blacklistTrack.artist}`;
+  setStatus("#blacklist-status", "");
+  blacklistDialog.showModal();
+};
+$("#cancel-blacklist").onclick = () => blacklistDialog.close();
+blacklistDialog.oncancel = (event) => {
+  if ($("#confirm-blacklist").disabled) event.preventDefault();
+};
+$("#blacklist-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const button = $("#confirm-blacklist");
+  const cancel = $("#cancel-blacklist");
+  const { id, title, artist, artistKey } = blacklistTrack;
+  const page = menuAnchor?.closest("main > [id^=page-]");
+  const entries = [{ kind: "track", key: id, label: blacklistText(title) || "Untitled track" }];
+  if (blacklistArtist.checked) entries.push({ kind: "artist", key: artistKey, label: blacklistText(artist) });
+  button.disabled = cancel.disabled = true;
+  setStatus("#blacklist-status", "Saving…");
+  try {
+    if (await changeBlacklist(entries)) {
+      if (page && !page.hidden && !menuAnchor?.isConnected) page.querySelector("h1")?.focus({ preventScroll: true });
+      toast(entries.length === 2 ? "Song and singer blacklisted" : "Song blacklisted");
+    }
+  } catch (error) {
+    setStatus("#blacklist-status", error.message, true);
+  } finally {
+    button.disabled = cancel.disabled = false;
+  }
+};
+
+$("#blacklist-list").onclick = async ({ target }) => {
+  const button = target.closest("button[data-kind]");
+  if (!button) return;
+  button.disabled = true;
+  try {
+    if (await changeBlacklist([button.dataset], true)) {
+      if ($("#blacklist-title").getClientRects().length) $("#blacklist-title").focus({ preventScroll: true });
+      toast("Removed from blacklist");
+    }
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+};
+
 /* ---------- track sharing ---------- */
 const sharedKey = new URLSearchParams(location.search).get("track");
 const qr = $("#share-qr");
@@ -1952,14 +2091,14 @@ const qrDownload = $("#download-qr");
 function renderSharedTrack() {
   $("#shared-track").hidden = sharedKey === null;
   if (sharedKey === null) return;
-  const track = byId(sharedKey);
+  const track = playable(sharedKey);
   $("#shared-title").textContent = track?.title || "";
   const channel = sharedKey.split(":")[0];
   const message = loadError || missingChannels.includes(channel)
     ? "Could not load the shared track. Try again."
-    : lastTrackList === undefined ? "Loading…" : "This shared track is unavailable.";
+    : lastTrackList === undefined ? "Loading…" : byId(sharedKey) ? "This track is blacklisted." : "This shared track is unavailable.";
   $("#shared-details").textContent = track
-    ? [track.artist, "@" + track.channel, track.ready === false ? "Audio pending" : ""].filter(Boolean).join(" · ")
+    ? [track.artist, channelIdentity(channelInfo.get(channel) || { id: channel }), track.ready === false ? "Audio pending" : ""].filter(Boolean).join(" · ")
     : message;
   $(".shared-actions").hidden = !track;
 }
@@ -1985,17 +2124,17 @@ qr.onerror = () => {
   qr.hidden = qrDownload.hidden = true;
   $("#qr-status").textContent = "QR code unavailable. You can still copy the link.";
 };
-$("#copy-share").onclick = async () => {
-  const input = $("#share-link");
+async function copyLink(input, status) {
   try {
     await navigator.clipboard.writeText(input.value);
-    $("#share-status").textContent = "Link copied.";
+    status.textContent = "Link copied.";
   } catch {
     input.focus();
     input.select();
-    $("#share-status").textContent = "Select Copy on your device to copy the link.";
+    status.textContent = "Select Copy on your device to copy the link.";
   }
-};
+}
+$("#copy-share").onclick = () => copyLink($("#share-link"), $("#share-status"));
 $("#shared-play").onclick = () => play(sharedKey);
 $("#shared-menu").onclick = (event) => openTrackMenu(byId(sharedKey), event.currentTarget);
 $("#share-dialog").onclick = (event) => {
@@ -2030,7 +2169,7 @@ function clearPlayer() {
   A.forEach(releaseAudio);
   cur = currentTrack = pre = nextPick = queuedNext = playlistChannel = playlistTracks = null;
   hist = [];
-  for (const dialog of [fullPlayer, trackMenu, $("#share-dialog")]) if (dialog.open) dialog.close();
+  for (const dialog of [fullPlayer, trackMenu, $("#share-dialog"), $("#blacklist-dialog")]) if (dialog.open) dialog.close();
   for (const img of [$("#cover"), $("#dock-cover"), qr]) {
     img.onerror = null;
     img.removeAttribute("src");
@@ -2293,7 +2432,7 @@ function showPage(focus = false) {
   const route = pageRoute();
   const requested = route.split(/[/?]/, 1)[0];
   const page = requested === "account" ? "profile"
-    : ["library", "settings", "profile", "explore", "admin"].includes(requested) ? requested : "home";
+    : ["library", "settings", "profile", "explore", "admin", "invite"].includes(requested) ? requested : "home";
   const navRoute = page === "explore" && route.startsWith("explore/") ? "explore/~channels" : page;
   for (const link of $$(".navigation a")) {
     if (link.hash === "#" + navRoute) link.setAttribute("aria-current", "page");

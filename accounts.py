@@ -34,6 +34,12 @@ DisplayName = Annotated[str, StringConstraints(strip_whitespace=True, max_length
 Token = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_-]{43}$")]
 TelegramInvite = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,100}$")]
 INVITE_ONLY = "(telegram_invite_digest is not null)"
+CHANNEL_ACCESS = """
+    c.status = 'approved' and (c.visibility = 'public' or c.owner_id = %s or exists (
+        select 1 from music.follows f where f.channel_id = c.id and f.user_id = %s and f.invited
+    ))
+    """
+BlacklistText = Annotated[str, StringConstraints(min_length=1, max_length=500, pattern=r"^[^\x00]+$")]
 
 
 class UsernameInput(BaseModel):
@@ -83,7 +89,8 @@ class ChannelVisibility(BaseModel):
     visibility: Visibility
 
 
-class ChannelEdit(ChannelVisibility):
+class ChannelEdit(BaseModel):
+    visibility: Visibility | None = None
     owner_id: UUID | None = None
     title: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] = ""
     status: Literal["pending", "approved", "rejected"]
@@ -92,6 +99,15 @@ class ChannelEdit(ChannelVisibility):
 
 class Selection(BaseModel):
     selected: bool
+
+
+class BlacklistKey(BaseModel):
+    kind: Literal["track", "artist"]
+    key: BlacklistText
+
+
+class BlacklistEntry(BlacklistKey):
+    label: BlacklistText
 
 
 class Listening(BaseModel):
@@ -293,8 +309,12 @@ async def account(request: Request, db: DB):
         "favorites": [r["key"] for r in await rows(db, """
             select channel_id || ':' || track_id as key from music.favorites where user_id = %s
             """, (user_id,))],
+        "blacklist": await rows(db, """
+            select kind, key, label from music.blacklist where user_id = %s order by kind, label, key
+            """, (user_id,)),
         "channels": await rows(db, f"""
-            select id, title, status, visibility, tier, avatar_revision, {INVITE_ONLY} as invite_only
+            select id, title, status, visibility, tier, avatar_revision, {INVITE_ONLY} as invite_only,
+                follow_invite_hash is not null as follow_invite_active
             from music.channels where owner_id = %s order by id
             """, (user_id,)),
     }
@@ -492,11 +512,10 @@ async def request_channel(body: ChannelRequest, user: User, db: DB):
 
 @api.patch("/channels/{channel}")
 async def set_visibility(channel: ChannelId, body: ChannelVisibility, user: User, db: DB):
-    updated = await one(db, f"""
+    updated = await one(db, """
         update music.channels set visibility = %s where id = %s and owner_id = %s and status = 'approved'
-        and (%s = 'private' or not {INVITE_ONLY})
         returning id
-        """, (body.visibility, channel, user["id"], body.visibility))
+        """, (body.visibility, channel, user["id"]))
     if not updated:
         raise HTTPException(404, "Approved channel not found.")
     return updated
@@ -521,12 +540,38 @@ async def delete_channel(channel: ChannelId, user: User, db: DB):
     return {"ok": True}
 
 
-async def lock_visible_channel(db, user_id, channel):
+@api.api_route("/channels/{channel}/invite", methods=["POST", "DELETE"])
+async def set_follow_invite(channel: ChannelId, request: Request, user: User, db: DB):
+    token = secrets.token_urlsafe(32) if request.method == "POST" else None
     if not await one(db, """
-        select id from music.channels where id = %s and status = 'approved'
-        and (visibility = 'public' or owner_id = %s) for share
-        """, (channel, user_id)):
+        update music.channels set follow_invite_hash = %s where id = %s and status = 'approved'
+        and (owner_id = %s or (owner_id is null and %s)) returning id
+        """, (bytes.fromhex(digest(token)) if token else None, channel, user["id"], user["is_admin"])):
+        raise HTTPException(404, "Approved channel not found.")
+    return {"token": token}
+
+
+async def lock_visible_channel(db, user_id, channel):
+    if not await one(db, f"""
+        select c.id from music.channels c where c.id = %s and {CHANNEL_ACCESS} for share
+        """, (channel, user_id, user_id)):
         raise HTTPException(404, "Channel not found.")
+
+
+@api.post("/follows/invite")
+async def follow_invite(body: TokenInput, user: User, db: DB):
+    async with db.transaction():
+        channel = await one(db, """
+            select id, visibility = 'private' and owner_id is distinct from %s as grant_access
+            from music.channels where follow_invite_hash = %s and status = 'approved' for share
+            """, (user["id"], bytes.fromhex(digest(body.token))))
+        if not channel:
+            raise HTTPException(404, "This invite link is no longer valid.")
+        await db.execute("""
+            insert into music.follows as f (user_id, channel_id, invited) values (%s, %s, %s)
+            on conflict (user_id, channel_id) do update set invited = true where excluded.invited and not f.invited
+            """, (user["id"], channel["id"], channel["grant_access"]))
+    return {"id": channel["id"]}
 
 
 @api.put("/follows/{channel}")
@@ -540,8 +585,10 @@ async def follow(channel: ChannelId, user: User, db: DB):
 
 @api.patch("/follows/{channel}")
 async def select_channel(channel: ChannelId, body: Selection, user: User, db: DB):
-    await db.execute("update music.follows set selected = %s where user_id = %s and channel_id = %s",
-                     (body.selected, user["id"], channel))
+    if not await one(db, """
+        update music.follows set selected = %s where user_id = %s and channel_id = %s returning channel_id
+        """, (body.selected, user["id"], channel)):
+        raise HTTPException(404, "You are no longer following this channel.")
     return {"ok": True}
 
 
@@ -565,6 +612,22 @@ async def favorite(channel: ChannelId, track: Annotated[int, Field(gt=0, le=2**6
 async def unfavorite(channel: ChannelId, track: Annotated[int, Field(gt=0, le=2**63 - 1)], user: User, db: DB):
     await db.execute("delete from music.favorites where user_id = %s and channel_id = %s and track_id = %s",
                      (user["id"], channel, track))
+    return {"ok": True}
+
+
+@api.put("/blacklist")
+async def add_to_blacklist(body: Annotated[list[BlacklistEntry], Field(min_length=1, max_length=2)], user: User, db: DB):
+    async with db.transaction(), db.cursor() as cursor:
+        await cursor.executemany("""
+            insert into music.blacklist (user_id, kind, key, label) values (%s, %s, %s, %s) on conflict do nothing
+            """, [(user["id"], entry.kind, entry.key, entry.label) for entry in sorted(body, key=lambda e: (e.kind, e.key))])
+    return {"ok": True}
+
+
+@api.delete("/blacklist")
+async def remove_from_blacklist(body: BlacklistKey, user: User, db: DB):
+    await db.execute("delete from music.blacklist where user_id = %s and kind = %s and key = %s",
+                     (user["id"], body.kind, body.key))
     return {"ok": True}
 
 
@@ -628,7 +691,8 @@ async def admin_data(_admin: Admin, db: DB):
     return {
         "users": await rows(db, "select id, username, display_name, is_admin from music.users order by username"),
         "channels": await rows(db, f"""
-            select id, title, owner_id, status, visibility, tier, {INVITE_ONLY} as invite_only, telegram_invite
+            select id, title, owner_id, status, visibility, tier, {INVITE_ONLY} as invite_only, telegram_invite,
+                follow_invite_hash is not null as follow_invite_active
             from music.channels order by (status = 'pending') desc, status, id
             """),
     }
@@ -652,20 +716,27 @@ async def admin_delete_user(user_id: UUID, admin: Admin, db: DB):
 @api.post("/admin/channels/{channel}", status_code=201)
 @api.patch("/admin/channels/{channel}")
 async def admin_save_channel(channel: ChannelId, body: ChannelEdit, request: Request, _admin: Admin, db: DB):
-    if not body.owner_id and body.visibility == "private":
-        raise HTTPException(400, "Private channels need an owner.")
+    visibility = body.visibility
     async with db.transaction():
         if body.owner_id and not await one(db, "select id from music.users where id = %s for key share", (body.owner_id,)):
             raise HTTPException(404, "Owner not found.")
         if request.method == "PATCH":
             current = await one(db, f"""
-                select {INVITE_ONLY} as invite_only from music.channels where id = %s for update
+                select visibility, {INVITE_ONLY} as invite_only from music.channels where id = %s for update
                 """, (channel,))
             if not current:
                 raise HTTPException(404, "Channel not found.")
-            if current["invite_only"] and body.visibility != "private":
-                raise HTTPException(400, "Invite-only channels must stay private.")
-        fields = (body.title, body.owner_id, body.status, body.visibility, body.tier, channel)
+            if current["invite_only"]:
+                if not body.owner_id:
+                    raise HTTPException(400, "Invite-only channels need an owner.")
+                if visibility not in (None, current["visibility"]):
+                    raise HTTPException(400, "Only the channel owner can change music visibility in their profile.")
+                visibility = current["visibility"]
+        if visibility is None:
+            raise HTTPException(400, "Choose a music visibility.")
+        if not body.owner_id and visibility == "private":
+            raise HTTPException(400, "Private channels need an owner.")
+        fields = (body.title, body.owner_id, body.status, visibility, body.tier, channel)
         if request.method == "POST":
             if not await one(db, """
                 insert into music.channels (title, owner_id, status, visibility, tier, id)

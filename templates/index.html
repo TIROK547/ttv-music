@@ -101,7 +101,6 @@
               <label class="search"><span data-ic="search"></span>
                 <input id="q" type="search" placeholder="Search tracks, artists, or channels" autocomplete="off" aria-label="Search tracks, artists, or channels">
               </label>
-              <select id="channel-filter" aria-label="Show channel" hidden></select>
               <select id="sort" aria-label="Sort tracks">
                 <option value="new">Newest</option>
                 <option value="old">Oldest</option>
@@ -110,6 +109,10 @@
               </select>
               <button class="btn" id="favf" aria-pressed="false"><span data-ic="heart"></span>Favorites</button>
             </div>
+            <details id="library-channels" hidden>
+              <summary id="library-channel-summary">Channels</summary>
+              <div id="library-channel-options" role="group" aria-label="Channels included in your library"></div>
+            </details>
             <div class="track-head track-grid" aria-hidden="true">
               <span>Title</span><span>Artist / Channel</span><span>Time</span>
             </div>
@@ -169,6 +172,13 @@
           </label>
           <p id="explore-status" role="status"></p>
           <div id="explore-content"></div>
+        </section>
+
+        <section class="subpage" id="page-invite" aria-labelledby="invite-title" hidden>
+          <header class="page-head"><h1 id="invite-title" tabindex="-1">Channel invite</h1></header>
+          <p id="invite-status" role="status"></p>
+          <button class="btn primary" type="button" id="accept-invite" hidden>Accept invite</button>
+          <a class="btn" id="invite-sign-in" hidden>Sign in or create an account</a>
         </section>
 
         <section class="subpage" id="page-profile" aria-labelledby="profile-title" hidden>
@@ -337,6 +347,11 @@
             <ul id="archive-links" aria-labelledby="archive-title"></ul>
             <p id="archive-empty" hidden>No featured channels have a ZIP ready yet.</p>
           </section>
+          <section class="settings-section" aria-labelledby="blacklist-title">
+            <h2 id="blacklist-title" tabindex="-1">Blacklist</h2>
+            <p id="blacklist-empty">No songs or singers blacklisted. Use a track’s action menu to add one.</p>
+            <ul class="collection-list" id="blacklist-list"></ul>
+          </section>
           </div>
           <section class="settings-section account-content" data-settings-panel="account" aria-labelledby="account-settings-title" hidden>
             <h2 id="account-settings-title">Account</h2>
@@ -424,6 +439,34 @@
       <button type="button" id="queue-next" autofocus><span data-ic="next"></span><span id="queue-next-label">Play next</span></button>
       <a id="track-download" download><span data-ic="dl"></span>Download</a>
       <button type="button" id="track-share"><span data-ic="share"></span>Share</button>
+      <button type="button" id="track-blacklist"><span data-ic="block"></span>Blacklist song</button>
+    </dialog>
+    <dialog class="action-dialog" id="blacklist-dialog" aria-labelledby="blacklist-dialog-title" aria-describedby="blacklist-description">
+      <h2 id="blacklist-dialog-title">Blacklist song</h2>
+      <form id="blacklist-form">
+        <p id="blacklist-description" dir="auto"></p>
+        <label class="check-option" id="blacklist-artist-field"><input type="checkbox" id="blacklist-artist" autocomplete="off"><span id="blacklist-artist-label" dir="auto"></span></label>
+        <div class="collection-actions">
+          <button type="button" class="btn" id="cancel-blacklist" autofocus>Cancel</button>
+          <button type="submit" class="btn" id="confirm-blacklist">Blacklist</button>
+        </div>
+        <p id="blacklist-status" role="status"></p>
+      </form>
+    </dialog>
+    <dialog class="action-dialog" id="channel-invite-dialog" aria-labelledby="channel-invite-title">
+      <div class="dialog-head"><h2 id="channel-invite-title">Invite link</h2>
+        <form method="dialog"><button class="btn" id="close-channel-invite" autofocus>Close</button></form>
+      </div>
+      <p id="channel-invite-description" dir="auto"></p>
+      <div class="share-copy" id="channel-invite-copy" hidden>
+        <input id="channel-invite-link" type="url" aria-label="Channel invite link" readonly>
+        <button type="button" class="btn primary" id="copy-channel-invite">Copy link</button>
+      </div>
+      <div class="collection-actions">
+        <button type="button" class="btn primary" id="create-channel-invite">Create invite link</button>
+        <button type="button" class="btn" id="revoke-channel-invite" hidden>Disable link</button>
+      </div>
+      <p id="channel-invite-status" role="status"></p>
     </dialog>
     <dialog id="share-dialog" aria-labelledby="share-title">
       <div class="dialog-head"><h2 id="share-title">Share track</h2>

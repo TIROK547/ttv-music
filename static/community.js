@@ -4,6 +4,7 @@ let accountLoaded = !CFG.accounts;
 let accountMode = "login";
 let authReadVersion = 0;
 let adminReadVersion = 0;
+let adminChannels = [];
 
 async function communityApi(path, method = "GET", body, keepalive = false) {
   const json = body === undefined || body instanceof Blob ? undefined : JSON.stringify(body);
@@ -52,7 +53,7 @@ function saveGuestFollows() {
   LS.set("follows", guestFollows);
 }
 
-function applyAccount(data) {
+function applyAccount(data, followVersion, blacklistVersion) {
   const changed = data.user?.id !== account?.id;
   if (changed) {
     if (account) navigator.serviceWorker?.controller?.postMessage({ type: "clear-cache" });
@@ -64,14 +65,22 @@ function applyAccount(data) {
     channels.clear();
     channelInfo.clear();
     switchListening(data.user);
+    channelSelections.clear();
+    adminChannels = [];
+    if (channelInviteDialog.open) channelInviteDialog.close();
     $("#admin-channels").replaceChildren();
     $("#admin-users").replaceChildren();
   }
   account = data.user;
   accountLoaded = true;
   ownedChannels = data.channels || [];
+  if (changed || blacklistVersion === blacklistRevision) {
+    loadBlacklist(account ? data.blacklist || [] : LS.get("blacklist", []));
+  }
   if (account) {
-    follows = new Map(data.follows.map(({ channel_id, selected }) => [channel_id, selected]));
+    if (changed || followVersion === followRevision) {
+      follows = new Map(data.follows.map(({ channel_id, selected }) => [channel_id, selected]));
+    }
     favs = new Set(data.favorites);
   } else {
     applyGuestFollows();
@@ -85,14 +94,17 @@ function applyAccount(data) {
   render();
   renderSharedTrack();
   renderExplore();
+  if (!$("#page-invite").hidden) renderInvite();
   if (!$("#page-profile").hidden) renderProfile();
   if (changed && !$("#page-profile").hidden) void refreshHistory();
 }
 
 async function refreshAccount() {
   const version = ++authReadVersion;
+  const followVersion = followRevision;
+  const blacklistVersion = blacklistRevision;
   const data = await communityApi("/account");
-  if (version === authReadVersion) applyAccount(data);
+  if (version === authReadVersion) applyAccount(data, followVersion, blacklistVersion);
 }
 
 async function refreshHistory() {
@@ -188,13 +200,14 @@ function renderHome() {
   if (!loaded) return;
 
   const selected = new Set(activeChannels());
-  const library = T.filter((track) => selected.has(track.channel));
+  const visibleTracks = T.filter((track) => !isBlacklisted(track));
+  const library = visibleTracks.filter((track) => selected.has(track.channel));
   const items = (tracks) => tracks.map((track) => ({ track }));
   $("#home-library").innerHTML = homeTracks(items(library.slice(0, 6)), "Follow a channel to build your library.");
 
   const publicChannels = [...channelInfo.values()].filter((item) => item.visibility !== "private");
   const previews = new Map(publicChannels.map((item) => [item.id, []]));
-  for (const track of T) {
+  for (const track of visibleTracks) {
     const preview = previews.get(track.channel);
     if (preview && preview.length < 3) preview.push(track);
   }
@@ -208,11 +221,11 @@ function renderHome() {
     </a></li>`).join("")}</ul>` : '<p class="home-empty">No public channels yet.</p>';
 
   const today = dayKey(new Date());
-  const fresh = T.filter((track) => previews.has(track.channel) && dayKey(new Date(track.date)) === today);
+  const fresh = visibleTracks.filter((track) => previews.has(track.channel) && dayKey(new Date(track.date)) === today);
   $("#home-today").innerHTML = homeTracks(items(fresh.slice(0, 4)), "No new public tracks today.", true);
   if (CFG.accounts) {
     const popular = (weeklyPlays || []).flatMap(({ key, plays }) => {
-      const track = byId(key);
+      const track = playable(key);
       return track && previews.has(track.channel) ? [{ track, plays }] : [];
     }).slice(0, 4);
     $("#home-week").innerHTML = homeTracks(popular, weeklyPlays === undefined ? "Loading weekly plays…"
@@ -230,14 +243,15 @@ $("#page-home").onclick = ({ target }) => {
   play(id);
 };
 
-function followButton({ id }) {
+function followButton(item) {
+  const { id } = item;
   const on = follows.has(id);
-  return `<button class="follow-btn" type="button" data-follow="${id}" aria-pressed="${on}" aria-label="${on ? "Unfollow" : "Follow"} @${id}">${on ? "Following" : "Follow"}</button>`;
+  return `<button class="follow-btn" type="button" data-follow="${id}" aria-pressed="${on}" aria-label="${on ? "Unfollow" : "Follow"} ${esc(channelTitle(item))}">${on ? "Following" : "Follow"}</button>`;
 }
 
 function feedTracks(publicIds) {
   const plays = new Map((topPlays || []).map(({ key, plays: count }, index) => [key, [index, count]]));
-  const ranked = T.filter((track) => publicIds.has(track.channel)).sort((a, b) => {
+  const ranked = T.filter((track) => publicIds.has(track.channel) && !isBlacklisted(track)).sort((a, b) => {
     const familiar = Number(follows.has(b.channel)) - Number(follows.has(a.channel));
     if (familiar) return familiar;
     const left = plays.get(a.id), right = plays.get(b.id);
@@ -256,11 +270,10 @@ function feedTracks(publicIds) {
 
 function feedRow(track, item, plain = false) {
   const liked = favs.has(track.id);
-  const following = follows.has(item.id);
   return `<li data-id="${esc(track.id)}" class="track-grid${track.id === cur ? " cur" : ""}">
     <button class="track-play" type="button" data-feed-play="${esc(track.id)}" aria-label="${esc(trackActionLabel(track))}">${thumbnail(track, true)}${trackTitle(track)}</button>
     <span class="track-source"><span dir="auto">${esc(track.artist || "Unknown artist")}</span>
-      ${plain ? "" : `<span><a href="#explore/${item.id}">@${item.id}</a><i class="sep"> · </i><button class="follow-btn" type="button" data-follow="${item.id}" aria-pressed="${following}" aria-label="${following ? "Unfollow" : "Follow"} @${item.id}">${following ? "Following" : "Follow"}</button></span>`}</span>
+      ${plain ? "" : `<span><a href="#explore/${item.id}">${esc(item.invite_only ? channelTitle(item) : channelIdentity(item))}</a><i class="sep"> · </i>${followButton(item)}</span>`}</span>
     <span class="track-time">${durationLabel(durationOf(track))}</span>
     <button class="mini" type="button" data-feed-fav="${esc(track.id)}" aria-label="Favorite" aria-pressed="${liked}">${ic("heart", liked)}</button>
     <button class="mini" type="button" data-feed-more="${esc(track.id)}" aria-label="More actions for ${esc(track.title)}" aria-haspopup="dialog" aria-controls="track-menu">${ic("more")}</button>
@@ -296,7 +309,7 @@ function renderExplore() {
       content.replaceChildren();
       return setStatus("#explore-status", status || "This playlist is unavailable.");
     }
-    const tracks = T.filter((track) => track.channel === channel.id);
+    const tracks = T.filter((track) => track.channel === channel.id && !isBlacklisted(track));
     if (!status && missingChannels.includes(channel.id)) status = "This playlist is waiting for a successful sync.";
     if (!status && !tracks.length) status = "There are no tracks in this playlist yet.";
     content.innerHTML = `<div class="channel-hero">${avatar(channel, "lg")}
@@ -314,11 +327,11 @@ function renderExplore() {
     const query = $("#explore-q").value.trim().toLowerCase().replace(/^@/, "");
     const matches = publicChannels.filter((item) => !query || `${item.title} ${item.id}`.toLowerCase().includes(query));
     const counts = new Map();
-    for (const track of T) counts.set(track.channel, (counts.get(track.channel) || 0) + 1);
+    for (const track of T) if (!isBlacklisted(track)) counts.set(track.channel, (counts.get(track.channel) || 0) + 1);
     content.innerHTML = `<ul class="collection-list results" aria-label="Channels">${matches.map((item) => {
       const count = counts.get(item.id) || 0;
       return `<li><a class="collection-main" href="#explore/${item.id}">${avatar(item, "lg")}
-        <span><strong dir="auto">${esc(channelTitle(item))}</strong><small>@${item.id} · ${count} ${count === 1 ? "track" : "tracks"}${item.tier === "featured" ? " · Featured" : ""}</small></span></a>
+        <span><strong dir="auto">${esc(channelTitle(item))}</strong><small>${item.invite_only ? "" : `@${item.id} · `}${count} ${count === 1 ? "track" : "tracks"}${item.tier === "featured" ? " · Featured" : ""}</small></span></a>
         ${followButton(item)}</li>`;
     }).join("")}</ul>`;
     if (!status && !publicChannels.length) status = "No public channels have been added yet.";
@@ -340,6 +353,7 @@ function renderExplore() {
 $("#explore-q").oninput = () => { feedLimit = 12; renderExplore(); };
 
 function setFollow(id, enabled, listener) {
+  channelSelections.delete(id);
   if (enabled) follows.set(id, true);
   else follows.delete(id);
   followRevision++;
@@ -350,7 +364,7 @@ function setFollow(id, enabled, listener) {
   for (const button of $$(`[data-follow="${id}"]`)) {
     button.textContent = enabled ? "Following" : "Follow";
     button.setAttribute("aria-pressed", enabled);
-    button.setAttribute("aria-label", `${enabled ? "Unfollow" : "Follow"} @${id}`);
+    button.setAttribute("aria-label", `${enabled ? "Unfollow" : "Follow"} ${channelName(id)}`);
   }
 }
 
@@ -363,7 +377,7 @@ function updateNowFollow() {
   const toggle = $("#follow-toggle");
   toggle.textContent = following ? "Following" : "Follow";
   toggle.setAttribute("aria-pressed", following);
-  toggle.setAttribute("aria-label", `${following ? "Unfollow" : "Follow"} @${id}`);
+  toggle.setAttribute("aria-label", `${following ? "Unfollow" : "Follow"} ${channelName(id)}`);
   if (!following) $("#follow-confirm").hidden = true;
   toggle.hidden = !$("#follow-confirm").hidden;
 }
@@ -399,25 +413,8 @@ async function changeFollow(id, enabled, button) {
     if (listener) await communityApi(`/follows/${id}`, enabled ? "PUT" : "DELETE");
     if (account?.id !== listener) return;
     setFollow(id, enabled, listener);
-    toast(enabled ? `Following @${id}` : `Unfollowed @${id}`);
-  } catch (error) {
-    toast(error.message);
-  } finally {
-    button.disabled = false;
-  }
-}
-
-async function switchFollow(button) {
-  const id = button.dataset.follow;
-  const listener = account?.id;
-  if (!channels.has(id)) return;
-  const enabled = !follows.has(id);
-  button.disabled = true;
-  try {
-    if (listener) await communityApi(`/follows/${id}`, enabled ? "PUT" : "DELETE");
-    if (account?.id !== listener) return;
-    setFollow(id, enabled, listener);
-    toast(enabled ? `Following @${id}` : `Unfollowed @${id}`);
+    toast(`${enabled ? "Following" : "Unfollowed"} ${channelName(id)}`);
+    if (!enabled && channelInfo.get(id)?.visibility === "private") await load(false, true);
   } catch (error) {
     toast(error.message);
   } finally {
@@ -427,7 +424,7 @@ async function switchFollow(button) {
 
 $("#explore-content").onclick = async ({ target }) => {
   const follow = target.closest("[data-follow]");
-  if (follow) return switchFollow(follow);
+  if (follow) return changeFollow(follow.dataset.follow, !follows.has(follow.dataset.follow), follow);
   const more = target.closest("[data-feed-more-posts]");
   if (more) { feedLimit += 12; return renderExplore(); }
   const feed = target.closest("[data-feed-play]");
@@ -482,6 +479,7 @@ const passwordField = (label, name = "password", autocomplete = "current-passwor
 const usernameField = (value = "") => `<label>Username<input name="username" value="${esc(value)}" autocomplete="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_]+" autocapitalize="none" spellcheck="false"></label>`;
 const submit = (text) => `<button class="btn primary" type="submit">${text}</button>`;
 const accountParams = () => new URLSearchParams(location.hash.match(/^#account\?(.*)$/)?.[1]);
+const isInviteToken = (token) => typeof token === "string" && /^[A-Za-z0-9_-]{43}$/.test(token);
 
 function avatarFields(custom, resetLabel) {
   return `<label>Profile image<input name="image" type="file" accept="image/jpeg,image/png,image/webp">
@@ -496,6 +494,11 @@ function renderAccount() {
   const controls = $("#profile-controls");
   const params = accountParams();
   const recovery = params.has("verify") || params.has("reset");
+  const invite = params.get("invite");
+  if (account && !recovery && isInviteToken(invite)) {
+    location.replace(`#invite/${invite}`);
+    return;
+  }
   $("#profile-actions").hidden = !account || recovery;
   $("#profile-guest").hidden = !CFG.accounts || (!!account && !recovery);
   controls.hidden = !account || recovery;
@@ -518,7 +521,8 @@ function renderAccount() {
   }
   if (!account) {
     const action = accountMode;
-    intro.textContent = "Keep using the player as a guest, or sign in to sync your library and listening history.";
+    intro.textContent = isInviteToken(invite) ? "Sign in or create an account to accept the channel invite."
+      : "Keep using the player as a guest, or sign in to sync your library and listening history.";
     const modes = [["login", "Sign in"], ["signup", "Create account"], ["forgot", "Forgot password"]];
     content.innerHTML = `<div class="settings-tabs" aria-label="Account options">${modes.filter(([mode]) => mode !== "forgot" || CFG.recovery)
       .map(([mode, label]) => `<button type="button" data-account-mode="${mode}" aria-pressed="${action === mode}">${label}</button>`).join("")}</div>
@@ -542,7 +546,7 @@ function renderAccount() {
       </details>
     </section>
     <section class="settings-section"><h2>Your channels</h2>
-      <p>Paste a public Telegram username or an invite link. Invite-only playlists are visible only to your account.</p>
+      <p>Paste a public Telegram username or an invite link. Music from invite-only channels starts private. After approval, you can share a TTV Music invite with specific people or make the music public. Your Telegram invite stays private.</p>
       <form class="fields" data-account-action="request">
         <label>Telegram username or invite link<input id="channel-request" name="channel" placeholder="@channel or t.me/+…" maxlength="130" required autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="channel-request-status"></label>${submit("Request channel")}
       </form>
@@ -551,7 +555,8 @@ function renderAccount() {
         ${item.status === "approved" ? `<a href="#explore/${item.id}"><strong dir="auto">${esc(channelTitle(item))}</strong></a>` : `<strong dir="auto">${esc(channelTitle(item))}</strong>`}
         <small>${item.status === "pending" ? "Awaiting review" : item.status === "rejected" ? "Request declined" : `${item.visibility === "private" ? "Private" : "Public"} · ${item.tier === "featured" ? "Featured" : "Normal"}`}</small></span></div>
         <div class="collection-actions">
-          ${item.status === "approved" && !item.invite_only ? `<button type="button" class="btn" data-channel-visibility="${item.visibility === "private" ? "public" : "private"}" data-channel="${item.id}">Make ${item.visibility === "private" ? "public" : "private"}</button>` : ""}
+          ${item.status === "approved" ? `<button type="button" class="btn" data-channel-visibility="${item.visibility === "private" ? "public" : "private"}" data-channel="${item.id}">Make music ${item.visibility === "private" ? "public" : "private"}</button>` : ""}
+          ${item.status === "approved" ? `<button type="button" class="btn" data-manage-invite="${item.id}" aria-haspopup="dialog" aria-controls="channel-invite-dialog">Invite link</button>` : ""}
           <button type="button" class="btn" data-remove-channel="${item.id}">Remove</button>
         </div>
         ${item.status === "approved" ? `<details class="channel-avatar-editor">
@@ -589,7 +594,7 @@ function renderAccountSettings() {
           ${account.email ? '<button class="btn" type="submit" value="remove">Remove email</button>' : ""}</div>
         </form></details>` : ""}
       <details><summary>Delete account</summary>
-        <p>This deletes your account, listening history, favorites, and all channels you own from TTV Music.</p>
+         <p>This deletes your account, listening history, favorites, blacklist, and all channels you own from TTV Music.</p>
         <form class="fields" data-account-action="delete">${passwordField("Current password")}${submit("Permanently delete my account")}</form>
       </details>
       <button class="btn" type="button" data-logout>Sign out</button>`;
@@ -731,7 +736,8 @@ $("#profile-controls").oninput = ({ target }) => {
 async function handleAccountClick({ target }) {
   const button = target.closest("button");
   if (!button || button.type === "submit") return;
-  const { accountMode: mode, channel, channelVisibility, removeChannel } = button.dataset;
+  const { accountMode: mode, channel, channelVisibility, removeChannel, manageInvite } = button.dataset;
+  if (manageInvite) return openChannelInvite(ownedChannels.find((item) => item.id === manageInvite));
   if (mode) {
     accountMode = mode;
     renderAccount();
@@ -750,7 +756,7 @@ async function handleAccountClick({ target }) {
     }
     await updateCommunity();
     renderAccount();
-    if ($(status)) setStatus(status, removeChannel ? "Channel removed." : `Channel is now ${channelVisibility}.`);
+    if ($(status)) setStatus(status, removeChannel ? "Channel removed." : `Music is now ${channelVisibility} on TTV Music.`);
   } catch (error) {
     if ($(status)) setStatus(status, error.message, true);
   } finally {
@@ -779,6 +785,101 @@ $("#account-settings-content").onclick = async ({ target }) => {
   }
 };
 
+/* ---------- channel invite links ---------- */
+const channelInviteDialog = $("#channel-invite-dialog");
+const createInvite = $("#create-channel-invite");
+const revokeInvite = $("#revoke-channel-invite");
+const closeInvite = $("#close-channel-invite");
+const inviteLink = $("#channel-invite-link");
+let inviteChannel;
+
+function showChannelInviteButtons() {
+  createInvite.textContent = inviteChannel.follow_invite_active ? "Replace invite link" : "Create invite link";
+  createInvite.classList.toggle("primary", !inviteLink.value);
+  revokeInvite.hidden = !inviteChannel.follow_invite_active;
+  $("#channel-invite-copy").hidden = !inviteLink.value;
+}
+
+function openChannelInvite(channel) {
+  if (!channel) return;
+  inviteChannel = channel;
+  inviteLink.value = "";
+  const name = channels.has(channel.id) ? channelName(channel.id) : channelTitle(channel);
+  $("#channel-invite-description").textContent = channel.visibility === "private"
+    ? `Anyone who accepts the link can follow and listen to ${name} on TTV Music.`
+    : `Share a link that lets people follow ${name} on TTV Music.`;
+  setStatus("#channel-invite-status", channel.follow_invite_active ? "Replacing or disabling the link only affects new invitations." : "");
+  showChannelInviteButtons();
+  channelInviteDialog.showModal();
+}
+
+async function changeChannelInvite(method) {
+  const channel = inviteChannel;
+  const listener = account?.id;
+  createInvite.disabled = revokeInvite.disabled = closeInvite.disabled = true;
+  setStatus("#channel-invite-status", method === "POST" ? "Creating link…" : "Disabling link…");
+  try {
+    const { token } = await communityApi(`/channels/${channel.id}/invite`, method);
+    if (account?.id !== listener) return;
+    channel.follow_invite_active = Boolean(token);
+    if (!channelInviteDialog.open) return;
+    const url = new URL(location.pathname, location.origin);
+    if (token) url.hash = `invite/${token}`;
+    inviteLink.value = token ? url.href : "";
+    showChannelInviteButtons();
+    setStatus("#channel-invite-status", token ? "Copy this link before closing." : "Invite link disabled. Existing follows are still active.");
+  } catch (error) {
+    if (channelInviteDialog.open && account?.id === listener) setStatus("#channel-invite-status", error.message, true);
+    return;
+  } finally {
+    createInvite.disabled = revokeInvite.disabled = closeInvite.disabled = false;
+  }
+  (method === "POST" ? $("#copy-channel-invite") : createInvite).focus();
+}
+
+createInvite.onclick = () => changeChannelInvite("POST");
+revokeInvite.onclick = () => changeChannelInvite("DELETE");
+channelInviteDialog.oncancel = (event) => {
+  if (closeInvite.disabled) event.preventDefault();
+};
+$("#copy-channel-invite").onclick = () => copyLink(inviteLink, $("#channel-invite-status"));
+
+const inviteToken = () => location.hash.match(/^#invite\/([A-Za-z0-9_-]{43})$/)?.[1];
+
+function renderInvite() {
+  const token = inviteToken();
+  const signIn = $("#invite-sign-in");
+  const available = CFG.accounts && Boolean(token);
+  signIn.hidden = !available || !accountLoaded || Boolean(account);
+  $("#accept-invite").hidden = !available || !account;
+  if (!signIn.hidden) signIn.href = `#account?invite=${token}`;
+  setStatus("#invite-status", !CFG.accounts ? "Channel invites are unavailable on this player."
+    : !token ? "This invite link is invalid."
+    : !accountLoaded ? "Checking your session…"
+    : account ? "Accept the invite to follow this channel on TTV Music."
+    : "Sign in or create an account to follow this channel.", !available);
+}
+
+$("#accept-invite").onclick = async ({ currentTarget }) => {
+  const token = inviteToken();
+  const listener = account?.id;
+  if (!token || !listener) return;
+  currentTarget.disabled = true;
+  setStatus("#invite-status", "Accepting invite…");
+  try {
+    const { id } = await communityApi("/follows/invite", "POST", { token });
+    await updateCommunity();
+    if (inviteToken() !== token || account?.id !== listener) return;
+    history.replaceState(null, "", `#explore/${id}`);
+    showPage(true);
+    toast(`Following ${channelName(id)}`);
+  } catch (error) {
+    if (inviteToken() === token) setStatus("#invite-status", error.message, true);
+  } finally {
+    currentTarget.disabled = false;
+  }
+};
+
 function adminChannelForm(channel, users) {
   const { id = "", title = "", status = "approved", tier = "normal", visibility = "public", owner_id: owner = null,
     invite_only: inviteOnly, telegram_invite: invite } = channel;
@@ -789,13 +890,13 @@ function adminChannelForm(channel, users) {
     <label>Title override<input name="title" value="${esc(title)}" maxlength="100"></label>
     <label>Owner<select name="owner_id" ${inviteOnly ? "required" : ""}>${inviteOnly ? "" : '<option value="">Site-owned</option>'}${users.map((user) =>
       `<option value="${user.id}" ${user.id === owner ? "selected" : ""}>@${user.username}</option>`).join("")}</select></label>
-    ${inviteOnly ? `<input type="hidden" name="visibility" value="private">
-      <p>Only the selected owner can listen. The sync account must already be a channel member.
+    ${inviteOnly ? `<p>Music is ${visibility} on TTV Music. The owner controls who can listen. The sync account must already be a channel member.
       ${invite ? `<a href="https://t.me/+${encodeURIComponent(invite)}" target="_blank" rel="noopener noreferrer">Open Telegram invite</a>` : ""}</p>`
       : options("visibility", ["public", "private"], visibility)}
     ${options("status", ["pending", "approved", "rejected"], status)}
     ${options("tier", ["normal", "featured"], tier)}
     <div class="collection-actions">${submit(id ? "Save channel" : "Add channel")}
+      ${id && !owner && status === "approved" ? `<button type="button" class="btn" data-manage-invite="${id}" aria-haspopup="dialog" aria-controls="channel-invite-dialog">Invite link</button>` : ""}
       ${id ? `<button type="button" class="btn" data-admin-remove-channel="${id}">Remove</button>` : ""}</div></form>`;
 }
 
@@ -812,6 +913,7 @@ async function renderAdmin() {
     const data = await communityApi("/admin");
     if (version !== adminReadVersion || !account?.is_admin) return;
     const { users, channels } = data;
+    adminChannels = channels;
     const names = new Map(users.map((user) => [user.id, "@" + user.username]));
     $("#admin-channels").innerHTML = `<details><summary>Add a channel</summary>${adminChannelForm({}, users)}</details>` + channels.map((channel) =>
       `<details><summary>${esc(channel.invite_only ? channelTitle(channel) : channelIdentity(channel))} · ${channel.status === "pending" ? "Awaiting review" : channel.status} · ${esc(names.get(channel.owner_id) || "Site-owned")}</summary>
@@ -850,9 +952,10 @@ $("#page-admin").onsubmit = async (event) => {
 };
 
 $("#page-admin").onclick = async ({ target }) => {
-  const button = target.closest("[data-admin-remove-channel], [data-admin-remove-user]");
+  const button = target.closest("[data-admin-remove-channel], [data-admin-remove-user], [data-manage-invite]");
   if (!button) return;
-  const { adminRemoveChannel: channel, adminRemoveUser: user } = button.dataset;
+  const { adminRemoveChannel: channel, adminRemoveUser: user, manageInvite } = button.dataset;
+  if (manageInvite) return openChannelInvite(adminChannels.find((item) => item.id === manageInvite));
   if (!confirm(channel ? `Permanently remove @${channel}?` : "Permanently delete this user and their channels?")) return;
   button.disabled = true;
   try {
@@ -873,6 +976,7 @@ function renderCommunityPage(page) {
     void refreshHomeWeek();
   }
   if (page === "explore") renderExplore();
+  if (page === "invite") renderInvite();
   if (page === "settings") renderAccountSettings();
   if (page === "admin") void renderAdmin();
   if (page === "profile") {
@@ -886,6 +990,7 @@ async function startCommunity() {
     $("#cache-hint").textContent = "Audio is saved as you listen, and access is checked each time you play it. Lowering the limit removes the least-played audio first. Browser storage limits still apply.";
   }
   applyGuestFollows();
+  loadBlacklist(LS.get("blacklist", []));
   updateProfileIdentity();
   showChannelOptions();
   updateChannelLinks();
@@ -898,6 +1003,7 @@ async function startCommunity() {
       setStatus("#account-status", error.message, true);
     }
     accountLoaded = true;
+    if (!$("#page-invite").hidden) renderInvite();
     if (!$("#page-profile").hidden) renderAccount();
     if (!$("#page-settings").hidden) renderAccountSettings();
     if (!$("#page-admin").hidden) void renderAdmin();

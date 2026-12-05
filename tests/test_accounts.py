@@ -49,10 +49,13 @@ class AccountsTest(unittest.TestCase):
         self.addCleanup(self.client.portal.call, outbound.aclose)
 
     def clean_data(self):
-        self.db.execute("delete from music.channels where id = %s", (self.channel,))
-        self.db.execute("delete from music.media_deletions where channel_id = %s", (self.channel,))
+        self.clean_channel(self.channel)
         for suffix in ("owner", "fan", "admin"):
             self.db.execute("delete from music.users where username = %s", (self.prefix + suffix,))
+
+    def clean_channel(self, channel):
+        self.db.execute("delete from music.channels where id = %s", (channel,))
+        self.db.execute("delete from music.media_deletions where channel_id = %s", (channel,))
 
     def outbound(self, request):
         if request.url.host == "api.resend.com":
@@ -109,7 +112,7 @@ class AccountsTest(unittest.TestCase):
         other = self.channel + "_private"
         self.db.execute("insert into music.channels (id, owner_id, status, visibility) values (%s, %s, 'approved', 'public'), (%s, %s, 'approved', 'private')",
                         (self.channel, owner, other, owner))
-        self.addCleanup(self.db.execute, "delete from music.channels where id = %s", (other,))
+        self.addCleanup(self.clean_channel, other)
         self.as_user(owner_token)
         listener = {**HEADERS, "X-TTV-Listener": owner}
         now = int(time.time() * 1000)
@@ -153,7 +156,7 @@ class AccountsTest(unittest.TestCase):
         self.as_user(owner_token)
         self.request("GET", route, 503)
 
-    def test_invite_only_channel_stays_private_and_syncs_after_invite_is_cleared(self):
+    def test_invite_only_channel_visibility_and_sync_after_invite_is_cleared(self):
         owner, owner_token = self.sign_up("owner")
         fan, fan_token = self.sign_up("fan")
         admin, admin_token = self.sign_up("admin")
@@ -211,7 +214,7 @@ class AccountsTest(unittest.TestCase):
         self.assertNotIn(invite, self.request("GET", "/api/admin", 200).text)
         self.as_user(owner_token)
         self.request("POST", "/api/channels", 409, {"invite": invite})
-        self.request("PATCH", "/api/channels/" + self.channel, 404, {"visibility": "public"})
+
         media = f"/api/media/stream/10?channel={self.channel}"
         self.request("GET", media, 307)
         catalog = self.request("GET", "/api/catalog", 200).json()
@@ -223,6 +226,22 @@ class AccountsTest(unittest.TestCase):
             self.assertNotIn(self.channel, self.request("GET", "/api/catalog", 200).text)
             self.request("GET", media, 404)
 
+        visibility_path = "/api/channels/" + self.channel
+        self.as_user(fan_token)
+        self.request("PATCH", visibility_path, 404, {"visibility": "public"})
+        self.as_user(owner_token)
+        self.request("PATCH", visibility_path, 200, {"visibility": "public"})
+        self.as_user()
+        public_catalog = self.request("GET", "/api/catalog", 200).text
+        self.assertIn(self.channel, public_catalog)
+        self.assertNotIn(invite, public_catalog)
+        self.request("GET", media, 307)
+        self.as_user(owner_token)
+        self.request("PATCH", visibility_path, 200, {"visibility": "private"})
+        self.as_user()
+        self.assertNotIn(self.channel, self.request("GET", "/api/catalog", 200).text)
+        self.request("GET", media, 404)
+
         self.as_user(admin_token)
         self.request("PATCH", path, 200, {**settings, "owner_id": fan})
         self.as_user(fan_token)
@@ -231,6 +250,111 @@ class AccountsTest(unittest.TestCase):
         self.as_user(owner_token)
         self.assertNotIn(self.channel, self.request("GET", "/api/catalog", 200).text)
         self.request("GET", media, 404)
+
+    def test_private_follow_invite_grants_access_and_survives_owner_transfer(self):
+        owner, owner_token = self.sign_up("owner")
+        _, fan_token = self.sign_up("fan")
+        admin, admin_token = self.sign_up("admin")
+        self.db.execute("update music.users set is_admin = true where id = %s", (admin,))
+        self.as_user(owner_token)
+        self.channel = self.request("POST", "/api/channels", 201, {"invite": self.prefix}).json()["id"]
+        self.as_user(admin_token)
+        self.request("PATCH", f"/api/admin/channels/{self.channel}", 200, {
+            "owner_id": owner, "status": "approved", "tier": "normal",
+        })
+        create = f"/api/channels/{self.channel}/invite"
+        follow = f"/api/follows/{self.channel}"
+        accept = "/api/follows/invite"
+        media = f"/api/media/stream/10?channel={self.channel}"
+
+        self.as_user(owner_token)
+        first = self.request("POST", create, 200).json()
+        invite = self.request("POST", create, 200).json()
+        state = self.request("GET", "/api/account", 200)
+        self.assertTrue(state.json()["channels"][0]["follow_invite_active"])
+        self.assertNotIn(invite["token"], state.text)
+
+        self.as_user()
+        self.request("POST", accept, 401, invite)
+        self.request("GET", media, 404)
+        self.as_user(fan_token)
+        self.request("POST", create, 404)
+        self.request("PUT", follow, 404)
+        self.request("POST", accept, 404, first)
+        self.assertNotIn(self.channel, self.request("GET", "/api/catalog", 200).text)
+        self.request("GET", media, 404)
+        self.request("POST", accept, 403, invite, headers={})
+        self.assertEqual(self.request("POST", accept, 200, invite).json(), {"id": self.channel})
+        self.request("GET", media, 307)
+        self.request("PUT", f"/api/favorites/{self.channel}/10", 200)
+        self.request("PATCH", follow, 200, {"selected": False})
+        self.request("POST", accept, 200, invite)
+        catalog = self.request("GET", "/api/catalog", 200).json()
+        self.assertEqual(catalog["follows"], [{"channel_id": self.channel, "selected": False}])
+        self.assertEqual([track["channel"] for track in catalog["tracks"]], [self.channel])
+
+        self.as_user(owner_token)
+        self.request("DELETE", create, 200)
+        self.as_user(fan_token)
+        self.request("POST", accept, 404, invite)
+        self.request("GET", media, 307)
+
+        self.as_user(owner_token)
+        before_transfer = self.request("POST", create, 200).json()
+        self.as_user(admin_token)
+        self.request("PATCH", f"/api/admin/channels/{self.channel}", 200, {
+            "owner_id": admin, "status": "approved", "tier": "normal",
+        })
+        self.request("GET", media, 307)
+        self.as_user(owner_token)
+        self.request("POST", create, 404)
+        self.request("POST", accept, 404, before_transfer)
+        self.request("GET", media, 404)
+        self.as_user(fan_token)
+        self.request("GET", media, 307)
+        self.assertEqual(self.request("GET", "/api/account", 200).json()["favorites"], [self.channel + ":10"])
+        self.request("DELETE", follow, 200)
+        self.request("GET", media, 404)
+
+    def test_public_follow_invite_does_not_grant_private_access(self):
+        owner, owner_token = self.sign_up("owner")
+        _, fan_token = self.sign_up("fan")
+        self.db.execute("insert into music.channels (id, owner_id, status) values (%s, %s, 'approved')", (self.channel, owner))
+        self.as_user(owner_token)
+        invite = self.request("POST", f"/api/channels/{self.channel}/invite", 200).json()
+        self.as_user(fan_token)
+        self.request("POST", "/api/follows/invite", 200, invite)
+        self.assertEqual(self.request("GET", "/api/account", 200).json()["follows"], [
+            {"channel_id": self.channel, "selected": True},
+        ])
+        media = f"/api/media/stream/10?channel={self.channel}"
+        self.request("GET", media, 307)
+        self.as_user(owner_token)
+        self.request("PATCH", f"/api/channels/{self.channel}", 200, {"visibility": "private"})
+        self.as_user(fan_token)
+        self.request("GET", media, 404)
+        self.request("POST", "/api/follows/invite", 404, invite)
+        self.assertEqual(self.request("GET", "/api/account", 200).json()["follows"], [])
+
+    def test_blacklist_is_account_scoped_and_removes_entries_individually(self):
+        _, owner_token = self.sign_up("owner")
+        _, fan_token = self.sign_up("fan")
+        song = {"kind": "track", "key": self.channel + ":10", "label": "Song"}
+        singer = {"kind": "artist", "key": "singer", "label": "Singer"}
+        path = "/api/blacklist"
+        self.as_user()
+        self.request("PUT", path, 401, [song])
+        self.as_user(owner_token)
+        self.request("PUT", path, 200, [song])
+        self.assertEqual(self.request("GET", "/api/account", 200).json()["blacklist"], [song])
+        self.request("PUT", path, 200, [song, singer])
+        self.assertEqual(self.request("GET", "/api/account", 200).json()["blacklist"], [singer, song])
+        self.as_user(fan_token)
+        self.request("DELETE", path, 200, singer)
+        self.assertEqual(self.request("GET", "/api/account", 200).json()["blacklist"], [])
+        self.as_user(owner_token)
+        self.request("DELETE", path, 200, song)
+        self.assertEqual(self.request("GET", "/api/account", 200).json()["blacklist"], [singer])
 
     def test_privacy_tracking_recovery_and_deletion(self):
         owner, owner_token = self.sign_up("owner")

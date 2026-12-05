@@ -16,9 +16,9 @@ It includes a searchable player, public Explore playlists, optional accounts, an
 - Search, sort, favorites (saved in the browser), shuffle, repeat, keyboard shortcuts, lock-screen controls
 - Open the full-screen player from the dock or the current track
 - Use the **Lyrics / Focus** dropdown in the full-screen player to turn on either option or both. Focus shows the cover and any enabled lyrics; tap to reveal playback and sharing controls for five seconds. Choose a lyrics transition in Settings or double-click synced lyrics to read the full text.
-- Track menu for Play next, Download, and sharing a direct link or QR code
+- Track menu for Play next, Download, sharing, and blacklisting a song or its singer. Manage the blacklist in **Settings → Playlist**.
 - Playback settings for a sleep timer and a 0–15 second crossfade
-- Follow channels from Explore and choose which followed playlists appear in your library
+- Follow channels from Explore or a TTV Music invite link. In **Library → Channels**, select the followed channels you want to play together.
 - Download individual tracks or get ZIPs for featured channels from Explore or Settings
 - Responsive: phones, tablets, laptops and big screens, portrait and landscape
 - Optional username/password accounts with verified email recovery, channel requests, privacy controls, and account deletion
@@ -42,13 +42,15 @@ It includes a searchable player, public Explore playlists, optional accounts, an
 
 To request a channel, sign in and open **Profile → Your channels**. Paste a public Telegram username, a `t.me/username` link, or an invite link such as `t.me/+…`. The request shows **Awaiting review** in both Profile and **Admin → Channels**. In Admin, set the status to **Approved** and save. Track names and covers appear as the collector discovers them. Audio becomes playable as each upload finishes.
 
-For private Telegram channels, the Telegram account used to create `TG_SESSION` must already be a channel member. Check that the requester should have access before approving. The imported playlist is visible only to its current TTV Music owner. An admin can transfer ownership by selecting another user in the channel settings. Keep the invite valid until the first sync resolves it. The worker then saves the Telegram channel ID and clears the invite from the request. Before deploying invite support, apply the `private_channel_invites` migration.
+For private Telegram channels, the Telegram account used to create `TG_SESSION` must already be a channel member. Check that the requester should have access before approving. The music starts private. After approval, its current owner can publish it for anyone to play on TTV Music or make it private again under **Profile → Your channels**. An admin can change the **Owner** in the channel settings. Keep the Telegram invite valid until the first sync resolves it. The worker then saves the Telegram channel ID and clears the invite from the request.
+
+Use **Profile → Your channels → Invite link** to share an approved public or private channel. Admins manage links for site-owned channels in **Admin**. Recipients sign in and accept the link to follow the channel. Accepting a link while the music is private grants access to that music on TTV Music. Public follows do not grant access after the music becomes private. Replacing or disabling a link stops future redemptions; listeners who already accepted a private invite keep access while they follow. Changing channel ownership or music visibility disables the previous link. TTV Music invites never reveal the Telegram invite.
 
 For an existing deployment, add the old channels in Admin and run a sync into the private bucket before switching production to Supabase. If old copies were publicly accessible, remove or secure the old public objects and invalidate any CDN cache before relying on channel privacy. The managed sync does not modify the old bucket. An owner's visibility change or account deletion takes effect immediately for new app requests; already issued media URLs expire within five minutes, and deleted channels' storage objects are purged by the next successful sync. Making a channel private on TTV Music does not change its visibility on Telegram.
 
 When reusing the existing bucket, set `TTV_LEGACY_BRIDGE` to the comma-separated IDs of the existing public channels during the cutover. The player reads their legacy indexes using signed URLs until the managed indexes are available. Verify signed playback before making the bucket private, then run a managed sync and remove `TTV_LEGACY_BRIDGE` after the channels have been imported.
 
-Offline audio and cover art caching work in account mode too, with the audio size limit in **Settings → Storage**. While online, the app confirms access before using a saved copy and clears the cache when you sign out or switch accounts. Offline, saved audio and covers can be used without that check. Guest follows, favorites, and listening history stay in the browser; signing in starts a separate account library and syncs new listening activity. The signed-in profile displays up to the latest 200 sessions.
+Offline audio and cover art caching work in account mode too, with the audio size limit in **Settings → Storage**. While online, the app confirms access before using a saved copy and clears the cache when you sign out or switch accounts. Offline, saved audio and covers can be used without that check. Guest follows, favorites, blacklist, and listening history stay in the browser; signing in starts a separate account library and syncs new listening activity. The signed-in profile displays up to the latest 200 sessions.
 
 ## Schedule the Vercel collector
 

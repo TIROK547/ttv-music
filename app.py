@@ -24,7 +24,7 @@ from pydantic import AnyHttpUrl
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
-from accounts import INVITE_ONLY, RECOVERY, api, database, follow_state, limit, one, optional_user, rows, same_origin
+from accounts import CHANNEL_ACCESS, INVITE_ONLY, RECOVERY, api, database, follow_state, limit, one, optional_user, rows, same_origin
 from avatars import avatar_response
 from library import ChannelTrack, Library, PublishedTrack
 from lyrics import find_lyrics
@@ -233,9 +233,9 @@ CHANNEL_COLUMNS = f"""
     c.id, c.generation, c.title, c.visibility, c.tier, c.avatar_revision, {INVITE_ONLY} as invite_only,
     i.generation is not null as imported, i.title as telegram_title, i.photo_url, i.archive_url
     """
-VISIBLE_CHANNELS = """
+VISIBLE_CHANNELS = f"""
     from music.channels c left join music.imports i using (generation)
-    where c.status = 'approved' and (c.visibility = 'public' or c.owner_id = %s)
+    where {CHANNEL_ACCESS}
     """
 account_connection = asynccontextmanager(database)
 
@@ -274,8 +274,9 @@ async def managed_library(request, row, track_id=None, *, include_tracks=True):
 async def visible_channel(request, db, channel, *, include_avatar=False):
     user = await optional_user(request, db) if request.url.path.startswith("/api/media/") else None
     columns = CHANNEL_COLUMNS + (", c.avatar_image" if include_avatar else "")
+    user_id = user["id"] if user else None
     row = await one(db, f"select {columns} {VISIBLE_CHANNELS} and (%s::text is null or c.id = %s) order by c.id limit 1",
-                    (user["id"] if user else None, channel, channel))
+                     (user_id, user_id, channel, channel))
     if not row:
         raise HTTPException(404, "unknown channel")
     return row
@@ -351,7 +352,7 @@ async def list_tracks(request: Request, response: Response, channel: str | None 
         libraries = [await get_library(request, channel)]
     elif DATABASE_URL:
         async with account_connection(request) as db:
-            catalog = await rows(db, f"select {CHANNEL_COLUMNS} {VISIBLE_CHANNELS} order by c.id", (None,))
+            catalog = await rows(db, f"select {CHANNEL_COLUMNS} {VISIBLE_CHANNELS} order by c.id", (None, None))
         libraries = await load_catalog(request, catalog, response)
     else:
         results = await asyncio.gather(*(cache.get() for cache in request.app.state.libraries.values()))
@@ -403,7 +404,7 @@ async def list_catalog(request: Request, response: Response):
     async with account_connection(request) as db:
         user = await optional_user(request, db)
         user_id = user["id"] if user else None
-        catalog = await rows(db, f"select {CHANNEL_COLUMNS} {VISIBLE_CHANNELS} order by c.tier, c.id", (user_id,))
+        catalog = await rows(db, f"select {CHANNEL_COLUMNS} {VISIBLE_CHANNELS} order by c.tier, c.id", (user_id, user_id))
         follows = await follow_state(db, user_id) if user_id else []
     libraries = await load_catalog(request, catalog, response)
     return {"channels": catalog, "tracks": [ChannelTrack.model_validate(track) for track in tracks_from(libraries)],
