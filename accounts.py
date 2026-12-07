@@ -371,10 +371,19 @@ async def edit_profile(body: ProfileInput, user: User, db: DB):
 
 @api.api_route("/account/avatar", methods=["GET", "HEAD"])
 async def profile_avatar(request: Request, user: User, db: DB):
-    row = await one(db, "select avatar_image from music.users where id = %s", (user["id"],))
+    return await user_avatar(request, db, user["id"])
+
+
+async def user_avatar(request, db, user_id):
+    row = await one(db, "select avatar_image from music.users where id = %s", (user_id,))
     if not row or row["avatar_image"] is None:
         raise HTTPException(404, "No profile photo.")
     return avatar_response(row["avatar_image"], request.method)
+
+
+@api.api_route("/admin/users/{user_id}/avatar", methods=["GET", "HEAD"])
+async def admin_user_avatar(request: Request, user_id: UUID, _admin: Admin, db: DB):
+    return await user_avatar(request, db, user_id)
 
 
 @api.api_route("/account/avatar", methods=["PUT", "DELETE"])
@@ -613,6 +622,28 @@ async def follower_count(db, channel):
     return (await one(db, "select count(*) as count from music.follows where channel_id = %s", (channel,)))["count"]
 
 
+@api.get("/channels/{channel}/followers")
+async def channel_followers(channel: ChannelId, request: Request, db: DB, after: Username | None = None):
+    user = await optional_user(request, db)
+    followers = await rows(db, """
+        select f.username, f.display_name
+        from music.channels c
+        left join lateral (
+            select u.username, u.display_name
+            from music.follows f join music.users u on u.id = f.user_id
+            where f.channel_id = c.id and u.username > %s
+            order by u.username limit 51
+        ) f on true
+        where c.id = %s and c.status = 'approved' and (c.visibility = 'public' or c.owner_id = %s)
+        order by f.username
+        """, (after or "", channel, user["id"] if user else None))
+    if not followers:
+        raise HTTPException(404, "Follower list unavailable.")
+    if followers[0]["username"] is None:
+        return {"followers": [], "next": None}
+    return {"followers": followers[:50], "next": followers[49]["username"] if len(followers) > 50 else None}
+
+
 @api.post("/follows/invite")
 async def follow_invite(body: TokenInput, user: User, db: DB):
     async with db.transaction():
@@ -813,6 +844,7 @@ async def admin_data(_admin: Admin, db: DB):
     return {
         "users": await rows(db, """
             select u.id, u.username, u.display_name, u.is_admin, u.created_at, u.active_seconds, u.last_active_at,
+                u.avatar_revision,
                 l.seconds as listening_seconds, l.sessions,
                 (select count(*) from music.channels c where c.owner_id = u.id) as channels,
                 (select count(*) from music.follows f join music.channels c on c.id = f.channel_id
@@ -834,6 +866,7 @@ async def admin_data(_admin: Admin, db: DB):
             )
             select c.id, coalesce(nullif(c.title, ''), i.title, '') as name, c.title, c.owner_id, c.requested_by,
                 c.status, c.visibility, c.tier, {INVITE_ONLY} as invite_only, c.telegram_invite,
+                c.avatar_revision is not null or i.photo_url is not null as has_avatar,
                 c.follow_invite_hash is not null as follow_invite_active,
                 t.tracks, t.ready, t.seconds, t.bytes, i.scan_started is not null as scanning,
                 coalesce(l.seconds, 0) as listening_seconds, to_jsonb(ch) - 'job_id' - 'offset_id' as data_check,

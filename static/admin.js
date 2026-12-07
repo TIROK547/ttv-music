@@ -86,6 +86,12 @@ async function loadUserListening(row) {
   }
 }
 
+function adminAvatar(name, path) {
+  const initial = [...name.replace(/^@/, "")][0] || "?";
+  return `<span class="avatar" aria-hidden="true"><b>${esc(initial.toUpperCase())}</b>${path
+    ? `<img loading="lazy" src="${esc(path)}" alt="" onerror="this.remove()">` : ""}</span>`;
+}
+
 function adminChannelForm(channel, users) {
   const { id = "", title = "", status = "approved", tier = "normal", visibility = "public", owner_id: owner = null,
     invite_only: inviteOnly, telegram_invite: invite } = channel;
@@ -156,7 +162,10 @@ async function renderAdmin(message = "") {
         const requester = names.get(channel.requested_by);
         const state = channel.status === "pending" ? "Awaiting review" : channel.status;
         return `<details data-admin-channel-row id="admin-channel-${channel.id}" data-search="${esc([name, owner, requester, state].join(" "))}">
-          <summary><strong dir="auto">${esc(name)}</strong><small>${state} · ${esc(owner)} · ${number(channel.followers)} followers</small></summary>
+          <summary><span class="admin-row-label">
+            ${adminAvatar(name, channel.has_avatar ? `/api/admin/channels/${channel.id}/avatar` : "")}
+            <span><strong dir="auto">${esc(name)}</strong><small>${state} · ${esc(owner)} · ${number(channel.followers)} followers</small></span>
+          </span></summary>
           <div class="admin-check"><button type="button" class="btn" data-admin-check="${channel.id}">Check data</button>
             <p class="data-check-result" role="status"></p></div>
           <dl class="admin-metrics">
@@ -169,7 +178,10 @@ async function renderAdmin(message = "") {
           ${adminChannelForm(channel, users)}</details>`;
       }).join("");
     $("#admin-users").innerHTML = users.map((user) => `<details data-admin-user-row="${user.id}" id="admin-user-${user.id}" data-search="${esc(user.username + " " + user.display_name)}">
-      <summary><strong>@${user.username}${user.is_admin ? " · Admin" : ""}</strong><small>${hours(user.listening_seconds)} listened · ${hours(user.active_seconds)} active on site</small></summary>
+      <summary><span class="admin-row-label">
+        ${adminAvatar(user.display_name || user.username, user.avatar_revision ? `/api/admin/users/${user.id}/avatar?v=${user.avatar_revision}` : "")}
+        <span><strong dir="auto">${esc(user.display_name || "@" + user.username)}</strong><small>${user.display_name ? `@${user.username} · ` : ""}${user.is_admin ? "Admin · " : ""}${hours(user.listening_seconds)} listened · ${hours(user.active_seconds)} active on site</small></span>
+      </span></summary>
       <dl class="admin-metrics">
         ${metric("Last active on site", user.last_active_at ? stamp.format(new Date(user.last_active_at)) : "No recorded activity")}
         ${metric("Joined", stamp.format(new Date(user.created_at)))}

@@ -323,7 +323,31 @@ async function cacheLimitMessage(event) {
   }
 }
 
+async function cacheUsage() {
+  const db = await openAudioDB();
+  const tracks = await new Promise((resolve, reject) => {
+    const request = db.transaction("tracks").objectStore("tracks").getAll();
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  let bytes = tracks.reduce((total, track) => total + track.size, 0);
+  for (const name of await caches.keys()) {
+    if (![SHELL, COVERS, LYRICS, "tw-library"].includes(name)) continue;
+    const cache = await caches.open(name);
+    for (const key of await cache.keys()) {
+      const response = await cache.match(key);
+      if (response) bytes += (await response.blob()).size;
+    }
+  }
+  return bytes;
+}
+
 self.addEventListener("message", (event) => {
+  if (event.data?.type === "cache-usage") {
+    event.waitUntil(cacheUsage().then((bytes) => event.ports[0]?.postMessage({ ok: true, bytes }),
+      () => event.ports[0]?.postMessage({ ok: false })));
+    return;
+  }
   if (event.data?.type === "clear-cache") {
     cacheEpoch++;
     event.waitUntil(Promise.all([

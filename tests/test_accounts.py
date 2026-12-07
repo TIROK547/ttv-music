@@ -727,13 +727,42 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(self.request("GET", channel, 200).content, result.content)
         _, fan_token = self.sign_up("fan")
         self.as_user(fan_token)
+        admin_channel = f"/api/admin/channels/{self.channel}/avatar"
+        admin_user = f"/api/admin/users/{owner}/avatar"
+        self.request("GET", admin_channel, 403)
+        self.request("GET", admin_user, 403)
         self.assertEqual(self.client.put(edit, content=data, headers=HEADERS).status_code, 404)
         self.request("GET", channel, 404)
+        admin, _ = self.sign_up("admin")
+        self.db.execute("update music.users set is_admin = true where id = %s", (admin,))
+        self.assertEqual(self.request("GET", admin_user, 200).content, result.content)
+        self.assertEqual(self.request("GET", admin_channel, 200).content, result.content)
         self.as_user(owner_token)
         self.request("DELETE", edit, 200)
         self.assertIn("/avatar/t.jpg?", self.request("GET", channel, 307).headers["location"])
         self.request("DELETE", profile, 200)
         self.request("GET", profile, 404)
+
+    def test_followers_are_public_except_for_private_playlists(self):
+        owner, owner_token = self.sign_up("owner")
+        _, fan_token = self.sign_up("fan")
+        self.db.execute("""
+            insert into music.channels (id, owner_id, status, telegram_invite_digest, telegram_channel_id)
+            values (%s, %s, 'approved', sha256('invite'::bytea), 1234567890)
+            """, (self.channel, owner))
+        self.request("PUT", f"/api/follows/{self.channel}", 200)
+        path = f"/api/channels/{self.channel}/followers"
+        self.as_user()
+        self.assertEqual(self.request("GET", path, 200).json(), {
+            "followers": [{"username": self.prefix + "fan", "display_name": ""}], "next": None,
+        })
+        self.assertEqual(self.request("GET", path + "?after=" + self.prefix + "fan", 200).json()["followers"], [])
+        self.db.execute("update music.channels set visibility = 'private' where id = %s", (self.channel,))
+        self.request("GET", path, 404)
+        self.as_user(fan_token)
+        self.request("GET", path, 404)
+        self.as_user(owner_token)
+        self.assertEqual(self.request("GET", path, 200).json()["followers"], [])
 
     def test_collector_requires_scheduler_secret_and_skips_overlapping_ticks(self):
         path = "/api/internal/collect"

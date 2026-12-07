@@ -45,6 +45,7 @@ function applyAccount(data, followVersion, blacklistVersion, notificationVersion
     switchListening(data.user);
     channelSelections.clear();
     if (channelInviteDialog.open) channelInviteDialog.close();
+    if (followersDialog.open) followersDialog.close();
   }
   account = data.user;
   accountLoaded = true;
@@ -251,9 +252,9 @@ function followButton(item) {
   return `<button class="follow-btn" type="button" data-follow="${id}" aria-pressed="${on}" aria-label="${on ? "Unfollow" : "Follow"} ${esc(channelTitle(item))}">${on ? "Unfollow" : "Follow"}</button>`;
 }
 
-function followerLabel(channel) {
+function followerLabel(channel, separator = " · ") {
   const count = channel.follower_count;
-  return count === undefined ? "" : ` · ${count.toLocaleString()} ${count === 1 ? "follower" : "followers"}`;
+  return count === undefined ? "" : `${separator}${count.toLocaleString()} ${count === 1 ? "follower" : "followers"}`;
 }
 
 function notificationButton(channel) {
@@ -327,7 +328,7 @@ function renderExplore() {
     if (!status && !tracks.length) status = "There are no tracks in this playlist yet.";
     content.innerHTML = `<div class="channel-hero">${avatar(channel, "lg")}
         <div>${channel.invite_only ? "" : `<strong>${esc(channelIdentity(channel))}</strong>`}
-        <small>${channel.visibility === "private" ? "Private" : "Public"} · ${tracks.length} ${tracks.length === 1 ? "track" : "tracks"}${followerLabel(channel)}${channel.tier === "featured" ? " · Featured" : ""}</small></div>
+        <small>${channel.visibility === "private" ? "Private" : "Public"} · ${tracks.length} ${tracks.length === 1 ? "track" : "tracks"}${channel.can_view_followers ? ` · <button type="button" class="followers-link" data-followers="${channel.id}" aria-haspopup="dialog">${followerLabel(channel, "")}</button>` : followerLabel(channel)}${channel.tier === "featured" ? " · Featured" : ""}</small></div>
         <span class="channel-hero-actions">${notificationButton(channel)}${followButton(channel)}</span>
       </div>
       ${channel.archive ? `<a class="text-link" href="${mediaBase}/download-all?channel=${channel.id}" download>${ic("dl")}Download ZIP</a>` : ""}
@@ -446,7 +447,42 @@ async function changeFollow(id, enabled, button) {
   }
 }
 
+const followersDialog = $("#followers-dialog");
+const followersMore = $("#followers-more");
+let followerListRequest;
+
+async function showFollowers(channel, after) {
+  const request = {};
+  followerListRequest = request;
+  followersMore.disabled = true;
+  setStatus("#followers-status", "Loading followers…");
+  try {
+    const data = await communityApi(`/channels/${channel}/followers${after ? "?after=" + encodeURIComponent(after) : ""}`);
+    if (followerListRequest !== request || !followersDialog.open) return;
+    $("#followers-list").insertAdjacentHTML("beforeend", data.followers.map((user) => `<li><span>
+      <strong dir="auto">${esc(user.display_name || "@" + user.username)}</strong>
+      ${user.display_name ? `<small>@${esc(user.username)}</small>` : ""}</span></li>`).join(""));
+    setStatus("#followers-status", data.followers.length || after ? "" : "No followers yet.");
+    followersMore.hidden = !data.next;
+    followersMore.onclick = () => showFollowers(channel, data.next);
+  } catch (error) {
+    if (followerListRequest !== request || !followersDialog.open) return;
+    formError("#followers-status", error.message);
+  } finally {
+    if (followerListRequest === request) followersMore.disabled = false;
+  }
+}
+
 $("#explore-content").onclick = async ({ target }) => {
+  const followersLink = target.closest("[data-followers]");
+  if (followersLink) {
+    const id = followersLink.dataset.followers;
+    $("#followers-title").textContent = `${channelName(id)} followers`;
+    $("#followers-list").replaceChildren();
+    followersMore.hidden = true;
+    followersDialog.showModal();
+    return showFollowers(id);
+  }
   const follow = target.closest("[data-follow]");
   if (follow) return changeFollow(follow.dataset.follow, !follows.has(follow.dataset.follow), follow);
   const notify = target.closest("[data-notify]");
@@ -501,6 +537,7 @@ $("#explore-content").onclick = async ({ target }) => {
 function selectSettings(name) {
   for (const button of $$("[data-setting]")) button.setAttribute("aria-pressed", button.dataset.setting === name);
   for (const panel of $$("[data-settings-panel]")) panel.hidden = panel.dataset.settingsPanel !== name;
+  if (name === "storage") void refreshCacheUsage();
 }
 
 $("#page-settings").addEventListener("click", ({ target }) => {
@@ -1087,7 +1124,10 @@ function renderCommunityPage(page) {
   }
   if (page === "explore") renderExplore();
   if (page === "invite") renderInvite();
-  if (page === "settings") renderAccountSettings();
+  if (page === "settings") {
+    renderAccountSettings();
+    void refreshCacheUsage();
+  }
   if (page === "notifications") {
     renderNotifications();
     void refreshNotifications();

@@ -1721,6 +1721,39 @@ const cacheStatus = $("#cache-status");
 let savedCacheLimit = cacheLimit.value;
 const clearCache = $("#clear-cache");
 const clearCacheStatus = $("#clear-cache-status");
+function offlineCacheMessage(worker, type) {
+  return new Promise((resolve, reject) => {
+    const channel = new MessageChannel();
+    const timer = setTimeout(() => { channel.port1.close(); reject(new Error()); }, 10000);
+    channel.port1.onmessage = ({ data }) => {
+      clearTimeout(timer);
+      channel.port1.close();
+      data.ok ? resolve(data) : reject(new Error());
+    };
+    worker.postMessage({ type }, [channel.port2]);
+  });
+}
+
+let cacheUsageRequest;
+async function refreshCacheUsage() {
+  if ($("#page-settings").hidden || $('[data-settings-panel="storage"]').hidden || document.hidden) return;
+  const request = {};
+  cacheUsageRequest = request;
+  const display = $("#cache-usage");
+  try {
+    const worker = await offlineWorker;
+    if (!worker) throw new Error();
+    const { bytes } = await offlineCacheMessage(worker, "cache-usage");
+    if (cacheUsageRequest !== request) return;
+    const sizes = [[1e9, "GB"], [1e6, "MB"], [1e3, "KB"], [1, "B"]];
+    const [unit, label] = sizes.find(([unit]) => bytes >= unit) || sizes.at(-1);
+    display.textContent = `${(bytes / unit).toLocaleString(undefined, { maximumFractionDigits: 1 })} ${label} cached on this device`;
+  } catch {
+    if (cacheUsageRequest === request) display.textContent = "Could not measure the cache in this browser.";
+  }
+}
+setInterval(refreshCacheUsage, 30000);
+
 clearCache.onclick = async () => {
   clearCache.disabled = true;
   clearCacheStatus.hidden = false;
@@ -1729,24 +1762,14 @@ clearCache.onclick = async () => {
   loading = false;
   try {
     const worker = await offlineWorker;
-    if (worker) {
-      await new Promise((resolve, reject) => {
-        const channel = new MessageChannel();
-        const timer = setTimeout(() => { channel.port1.close(); reject(new Error()); }, 10000);
-        channel.port1.onmessage = ({ data }) => {
-          clearTimeout(timer);
-          channel.port1.close();
-          data.ok ? resolve() : reject(new Error());
-        };
-        worker.postMessage({ type: "clear-cache" }, [channel.port2]);
-      });
-    }
+    if (worker) await offlineCacheMessage(worker, "clear-cache");
     await window.caches?.delete("tw-library");
     clearCacheStatus.textContent = "Cache cleared.";
   } catch {
     clearCacheStatus.textContent = "Could not clear the cache. Try again after reloading.";
   } finally {
     clearCache.disabled = false;
+    void refreshCacheUsage();
   }
 };
 
@@ -1760,7 +1783,10 @@ function requestCacheLimit(limit) {
 
 navigator.serviceWorker?.addEventListener("message", ({ data }) => {
   if (data?.type !== "cache-limit") return;
-  if (data.limit !== undefined) savedCacheLimit = String(data.limit);
+  if (data.limit !== undefined) {
+    savedCacheLimit = String(data.limit);
+    void refreshCacheUsage();
+  }
   cacheLimit.value = savedCacheLimit;
   cacheLimit.disabled = data.failed && !data.setting;
   cacheStatus.hidden = !data.failed;

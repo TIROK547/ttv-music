@@ -25,7 +25,7 @@ from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
 from accounts import (
-    CHANNEL_ACCESS, INVITE_ONLY, PRIVACY_POLICY_VERSION, RECOVERY, api, database, follow_state,
+    Admin, ChannelId, DB, CHANNEL_ACCESS, INVITE_ONLY, PRIVACY_POLICY_VERSION, RECOVERY, api, database, follow_state,
     limit, one, optional_user, rows, same_origin,
 )
 from avatars import avatar_response
@@ -413,9 +413,10 @@ async def list_catalog(request: Request, response: Response):
         catalog = await rows(db, f"""
             select {CHANNEL_COLUMNS},
                 c.telegram_channel_id::text as telegram_channel_id,
+                c.visibility = 'public' or coalesce(c.owner_id = %s, false) as can_view_followers,
                 (select count(*) from music.follows f where f.channel_id = c.id) as follower_count
             {VISIBLE_CHANNELS} order by c.tier, c.id
-            """, (user_id, user_id))
+            """, (user_id, user_id, user_id))
         follows = await follow_state(db, user_id) if user_id else []
         likes = {(row["channel_id"], row["track_id"]): row["count"] for row in await rows(db, """
             select channel_id, track_id, count(*) from music.favorites
@@ -522,14 +523,31 @@ async def avatar(request: Request, channel: str | None = None):
     if DATABASE_URL:
         async with account_connection(request) as db:
             row = await visible_channel(request, db, channel, include_avatar=True)
-        if row["avatar_image"]:
-            return avatar_response(row["avatar_image"], request.method)
-        request.state.channel = row
-        library, request.state.media_prefix = await managed_library(request, row, include_tracks=False)
-        if library is None:
-            raise unavailable()
-    else:
-        library = await get_library(request, channel, include_tracks=False)
+        return await managed_avatar(request, row)
+    library = await get_library(request, channel, include_tracks=False)
+    if library.photo_url is None:
+        raise HTTPException(404, "no photo for this channel")
+    return media_redirect(request, library.photo_url)
+
+
+@app.api_route("/api/admin/channels/{channel}/avatar", methods=["GET", "HEAD"])
+async def admin_channel_avatar(request: Request, channel: ChannelId, _admin: Admin, db: DB):
+    row = await one(db, f"""
+        select {CHANNEL_COLUMNS}, c.avatar_image
+        from music.channels c left join music.imports i using (generation) where c.id = %s
+        """, (channel,))
+    if not row:
+        raise HTTPException(404, "Channel not found.")
+    return await managed_avatar(request, row)
+
+
+async def managed_avatar(request, row):
+    if row["avatar_image"]:
+        return avatar_response(row["avatar_image"], request.method)
+    request.state.channel = row
+    library, request.state.media_prefix = await managed_library(request, row, include_tracks=False)
+    if library is None:
+        raise unavailable()
     if library.photo_url is None:
         raise HTTPException(404, "no photo for this channel")
     return media_redirect(request, library.photo_url)

@@ -324,6 +324,7 @@
           <div data-settings-panel="storage" hidden>
           <section class="settings-section" aria-labelledby="offline-title">
             <h2 id="offline-title">Offline storage</h2>
+            <p id="cache-usage" role="status">Checking cached files…</p>
             <div class="playback-setting">
               <label for="cache-limit">Audio cache limit</label>
               <select id="cache-limit" aria-describedby="cache-hint" disabled>
@@ -435,11 +436,18 @@
     </dialog>
     <dialog id="track-menu" aria-label="Track actions">
       <p class="track-menu-title" id="track-menu-title" dir="auto"></p>
-      <a id="track-telegram" target="_blank" rel="noopener noreferrer" hidden><span data-ic="telegram"></span>View in Telegram</a>
       <button type="button" id="queue-next" autofocus><span data-ic="next"></span><span id="queue-next-label">Play next</span></button>
       <a id="track-download" download><span data-ic="dl"></span>Download</a>
       <button type="button" id="track-share"><span data-ic="share"></span>Share</button>
+      <a id="track-telegram" target="_blank" rel="noopener noreferrer" hidden><span data-ic="telegram"></span>View in Telegram</a>
       <button type="button" id="track-blacklist"><span data-ic="block"></span>Blacklist song</button>
+    </dialog>
+    <dialog class="action-dialog" id="followers-dialog" aria-labelledby="followers-title">
+      <header class="dialog-head"><h2 id="followers-title">Followers</h2>
+        <form method="dialog"><button class="btn" autofocus>Close</button></form></header>
+      <p id="followers-status" role="status"></p>
+      <ul class="collection-list" id="followers-list"></ul>
+      <button type="button" class="btn" id="followers-more" hidden>Show more</button>
     </dialog>
     <dialog class="action-dialog" id="blacklist-dialog" aria-labelledby="blacklist-dialog-title" aria-describedby="blacklist-description">
       <h2 id="blacklist-dialog-title">Blacklist song</h2>
