@@ -61,8 +61,8 @@ const IC = {
   forward: ["M4 12h15m-6-6 6 6-6 6"],
   library: ["M3 7h18v13H3zM5 4h14M9 12h6"],
   profile: ["M4 21a8 8 0 0 1 16 0M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0"],
+  bell: ["M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0"],
   explore: ["M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Zm-6-4-2.5 5.5L8 16l2.5-5.5L16 8Z"],
-  admin: ["M12 3l8 4v5c0 5-3 8-8 9-5-1-8-4-8-9V7l8-4Zm-3 9 2 2 4-4"],
   settings: ["M4 6h16M4 12h16M4 18h16M8 3v6m8 0v6m-6 0v6"],
   telegram: ["M3 11 21 4l-4 16-6-5-3 3v-6l9-5"],
   menu: ["M4 6h16M4 12h16M4 18h16"],
@@ -131,6 +131,8 @@ let follows = new Map();
 let followRevision = 0;
 const channelSelections = new Map();
 let favs = new Set(LS.get("favs", []));
+let likeRevision = 0;
+const likeWrites = new Set();
 const blacklist = { track: new Map(), artist: new Map() };
 let blacklistRevision = 0;
 const blacklistText = (value) => {
@@ -175,11 +177,6 @@ const fmt = (s) => {
     String(s % 60).padStart(2, "0")
   );
 };
-const esc = (s) =>
-  String(s).replace(
-    /[&<>"]/g,
-    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c],
-  );
 let tt;
 const toast = (m, duration = 1400) => {
   const t = $("#toast");
@@ -662,13 +659,14 @@ function render() {
   };
   V.sort(sorting[S.sort] || sorting.new);
   nextPick = null;
+  $("#library-track-panel").hidden = !V.length;
   $("#list").innerHTML = V.map((t) => {
-    const favorite = favs.has(t.id);
+    const liked = favs.has(t.id);
     return `<li data-id="${t.id}" class="track-grid${t.id === cur ? " cur" : ""}">
       <button class="track-play" type="button" aria-label="${esc(trackActionLabel(t))}">${thumbnail(t, true)}${trackTitle(t)}</button>
       <span class="track-source"><span dir="auto">${esc(t.artist || "Unknown artist")}</span><span>${esc(channelInfo.get(t.channel)?.invite_only ? channelName(t.channel) : "@" + t.channel)}</span></span>
       <span class="track-time">${durationLabel(durationOf(t))}</span>
-      <button class="mini" data-f aria-label="Favorite" aria-pressed="${favorite}">${ic("heart", favorite)}</button>
+      <button class="mini track-like" data-f aria-label="${likeLabel(t, liked)}" aria-pressed="${liked}">${likeContent(t, liked)}</button>
       <button type="button" class="mini" data-menu aria-label="More actions for ${esc(t.title)}" aria-haspopup="dialog" aria-controls="track-menu">${ic("more")}</button>
     </li>`;
   }).join("");
@@ -721,32 +719,51 @@ $("#favf").onclick = (e) => {
   render();
 };
 
+const likeContent = (track, liked) => ic("heart", liked) + (CFG.accounts
+  ? `<span aria-hidden="true">${(track?.like_count || 0).toLocaleString(undefined, { notation: "compact" })}</span>` : "");
+const likeLabel = (track, liked) => `${liked ? "Unlike" : "Like"}${CFG.accounts
+  ? ` · ${(track?.like_count || 0).toLocaleString()} ${track?.like_count === 1 ? "like" : "likes"}` : ""}`;
+
+function updateLikeButton(button, track, liked) {
+  button.setAttribute("aria-label", likeLabel(track, liked));
+  button.setAttribute("aria-pressed", liked);
+  button.innerHTML = likeContent(track, liked);
+}
+
 async function toggleFav(id) {
+  if (likeWrites.has(id)) return;
   const liked = !favs.has(id);
   const listener = account?.id;
   if (listener) {
+    likeWrites.add(id);
     const [channel, track] = id.split(":");
     try {
-      await communityApi(`/favorites/${channel}/${track}`, liked ? "PUT" : "DELETE");
+      const { like_count: count } = await communityApi(`/likes/${channel}/${track}`, liked ? "PUT" : "DELETE");
+      if (account?.id !== listener) return;
+      const entry = byId(id);
+      if (entry) entry.like_count = count;
     } catch (error) {
-      toast(error.message);
+      showFormError(error.message);
       return;
+    } finally {
+      likeWrites.delete(id);
     }
-    if (account?.id !== listener) return;
   }
   liked ? favs.add(id) : favs.delete(id);
+  likeRevision++;
   if (!account) LS.set("favs", [...favs]);
-  const b = document.querySelector(`li[data-id="${id}"] [data-f]`);
-  if (b) {
-    b.setAttribute("aria-pressed", favs.has(id));
-    b.innerHTML = ic("heart", favs.has(id));
+  for (const button of $$(`li[data-id="${id}"] :is([data-f], [data-feed-fav])`)) {
+    updateLikeButton(button, byId(id), liked);
   }
   if (S.favOnly) render();
   favUI();
-  toast(favs.has(id) ? "Added to favorites" : "Removed from favorites");
+  if (id === sharedKey) renderSharedTrack();
+  toast(liked ? "Liked" : "Like removed");
 }
 function favUI() {
   const on = cur !== null && favs.has(cur);
+  $("#fav").disabled = cur === null;
+  $("#fav").setAttribute("aria-label", likeLabel(currentTrack, on));
   $("#fav").setAttribute("aria-pressed", on);
   $("#fav").innerHTML = `<span>${ic("heart", on)}</span>`;
 }
@@ -1898,6 +1915,7 @@ async function load(poll = false, force = false) {
       missingChannels = missing;
       loadError = "";
       if (!account) applyGuestFollows();
+      updateProfileFollowers();
       if (cur !== null && !playable(cur)) clearPlayer();
       else discardQueuedTracks(isBlacklisted);
       showChannelOptions();
@@ -2061,7 +2079,7 @@ $("#blacklist-form").onsubmit = async (event) => {
       toast(entries.length === 2 ? "Song and singer blacklisted" : "Song blacklisted");
     }
   } catch (error) {
-    setStatus("#blacklist-status", error.message, true);
+    formError("#blacklist-status", error.message);
   } finally {
     button.disabled = cancel.disabled = false;
   }
@@ -2085,6 +2103,7 @@ $("#blacklist-list").onclick = async ({ target }) => {
 
 /* ---------- track sharing ---------- */
 const sharedKey = new URLSearchParams(location.search).get("track");
+const trackHref = (id) => `/?track=${encodeURIComponent(id)}`;
 const qr = $("#share-qr");
 const qrDownload = $("#download-qr");
 
@@ -2101,6 +2120,7 @@ function renderSharedTrack() {
     ? [track.artist, channelIdentity(channelInfo.get(channel) || { id: channel }), track.ready === false ? "Audio pending" : ""].filter(Boolean).join(" · ")
     : message;
   $(".shared-actions").hidden = !track;
+  if (track) updateLikeButton($("#shared-like"), track, favs.has(track.id));
 }
 
 function openShare(track) {
@@ -2124,18 +2144,9 @@ qr.onerror = () => {
   qr.hidden = qrDownload.hidden = true;
   $("#qr-status").textContent = "QR code unavailable. You can still copy the link.";
 };
-async function copyLink(input, status) {
-  try {
-    await navigator.clipboard.writeText(input.value);
-    status.textContent = "Link copied.";
-  } catch {
-    input.focus();
-    input.select();
-    status.textContent = "Select Copy on your device to copy the link.";
-  }
-}
 $("#copy-share").onclick = () => copyLink($("#share-link"), $("#share-status"));
 $("#shared-play").onclick = () => play(sharedKey);
+$("#shared-like").onclick = () => toggleFav(sharedKey);
 $("#shared-menu").onclick = (event) => openTrackMenu(byId(sharedKey), event.currentTarget);
 $("#share-dialog").onclick = (event) => {
   if (event.target === $("#share-dialog")) $("#share-dialog").close();
@@ -2310,7 +2321,7 @@ function renderProfile() {
       days.set(day, (days.get(day) || 0) + seconds);
     }
     for (const [id, track] of Object.entries(session.tracks)) {
-      if (!tracks.has(id)) tracks.set(id, { ...track, seconds: 0, plays: 0 });
+      if (!tracks.has(id)) tracks.set(id, { ...track, id, seconds: 0, plays: 0 });
       const item = tracks.get(id);
       item.seconds += track.seconds;
       item.plays += track.plays;
@@ -2346,23 +2357,32 @@ function renderProfile() {
       <span>${esc(weekday.format(date))}</span>
     </li>`).join("");
 
+  const focusedTrack = document.activeElement?.dataset.historyTrack;
+  const focusList = document.activeElement?.closest("#top-tracks, #recent-tracks");
+  const historyTitle = (track) => {
+    const id = /^\d+$/.test(track.id) && legacyChannel ? `${legacyChannel}:${track.id}` : track.id;
+    const title = `<strong dir="auto">${esc(track.title)}</strong>`;
+    return /^[a-z0-9_]{1,64}:\d+$/.test(id)
+      ? `<a href="${trackHref(id)}" data-history-track="${id}">${title}</a>` : title;
+  };
   const top = [...tracks.values()].sort((a, b) => b.seconds - a.seconds).slice(0, 5);
   $("#top-empty").hidden = !!top.length;
   $("#top-tracks").innerHTML = top.map((track) => `
     <li>
-      <div><strong dir="auto">${esc(track.title)}</strong><span>${fmt(track.seconds)}</span></div>
+      <div>${historyTitle(track)}<span>${fmt(track.seconds)}</span></div>
       <p dir="auto">${esc(track.artist || "Unknown artist")} · ${track.plays} ${track.plays === 1 ? "play" : "plays"}</p>
       <span class="track-meter" aria-hidden="true"><i style="--value:${track.seconds / top[0].seconds * 100}%"></i></span>
     </li>`).join("");
 
   const recent = [...tracks.values()].sort((a, b) => b.last_played - a.last_played).slice(0, 5);
-  $("#recent-tracks").innerHTML = recent.map((track) => `<li><strong dir="auto">${esc(track.title)}</strong>
+  $("#recent-tracks").innerHTML = recent.map((track) => `<li>${historyTitle(track)}
     <small dir="auto">${esc(track.artist || "Unknown artist")}</small></li>`).join("") || "<li>No plays yet.</li>";
+  if (focusedTrack) focusList?.querySelector(`[data-history-track="${CSS.escape(focusedTrack)}"]`)?.focus({ preventScroll: true });
   const topOf = (items) => [...items].sort((a, b) => b[1] - a[1])[0]?.[0];
   const source = topOf(sources);
   const insights = [
     ["Top artist", topOf(artists) || "—"], ["Top channel", source ? (channels.get(source) || "@" + source) : "—"],
-    ["Channels followed", [...follows.keys()].filter((id) => channels.has(id)).length], ["Favorites", favs.size],
+    ["Channels followed", [...follows.keys()].filter((id) => channels.has(id)).length], ["Likes", favs.size],
   ];
   $("#profile-insights").innerHTML = insights.map(([label, value]) => `<div><dt>${label}</dt><dd dir="auto">${esc(value)}</dd></div>`).join("");
 
@@ -2432,7 +2452,7 @@ function showPage(focus = false) {
   const route = pageRoute();
   const requested = route.split(/[/?]/, 1)[0];
   const page = requested === "account" ? "profile"
-    : ["library", "settings", "profile", "explore", "admin", "invite"].includes(requested) ? requested : "home";
+    : ["library", "settings", "profile", "explore", "invite", "notifications"].includes(requested) ? requested : "home";
   const navRoute = page === "explore" && route.startsWith("explore/") ? "explore/~channels" : page;
   for (const link of $$(".navigation a")) {
     if (link.hash === "#" + navRoute) link.setAttribute("aria-current", "page");

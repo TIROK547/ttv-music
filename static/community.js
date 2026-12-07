@@ -3,34 +3,12 @@ let ownedChannels = [];
 let accountLoaded = !CFG.accounts;
 let accountMode = "login";
 let authReadVersion = 0;
-let adminReadVersion = 0;
-let adminChannels = [];
+let notificationChannels = new Set();
+let preferenceRevision = 0;
+let ownedFollowerCount = 0;
 
-async function communityApi(path, method = "GET", body, keepalive = false) {
-  const json = body === undefined || body instanceof Blob ? undefined : JSON.stringify(body);
-  const headers = { "X-TTV-Request": "1" };
-  if (account) headers["X-TTV-Listener"] = account.id;
-  if (json !== undefined) headers["Content-Type"] = "application/json";
-  let response;
-  try {
-    response = await fetch("/api" + path, {
-      method, headers, body: json ?? body, cache: "no-store", keepalive: keepalive && json?.length < 40000,
-    });
-  } catch {
-    throw new Error("Could not connect. Try again when you're online.");
-  }
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(typeof data.detail === "string" ? data.detail : response.status === 422
-      ? "Check the format and length of the fields and try again." : "This action is unavailable. Try again later.");
-  }
-  return data;
-}
-
-function setStatus(selector, message, error = false) {
-  const element = $(selector);
-  element.textContent = message;
-  element.classList.toggle("form-error", error);
+function communityApi(path, method = "GET", body, keepalive = false, poll = false) {
+  return requestApi(path, method, body, { listener: account?.id, keepalive, poll });
 }
 
 function applyGuestFollows() {
@@ -53,7 +31,7 @@ function saveGuestFollows() {
   LS.set("follows", guestFollows);
 }
 
-function applyAccount(data, followVersion, blacklistVersion) {
+function applyAccount(data, followVersion, blacklistVersion, notificationVersion, likeVersion) {
   const changed = data.user?.id !== account?.id;
   if (changed) {
     if (account) navigator.serviceWorker?.controller?.postMessage({ type: "clear-cache" });
@@ -66,14 +44,15 @@ function applyAccount(data, followVersion, blacklistVersion) {
     channelInfo.clear();
     switchListening(data.user);
     channelSelections.clear();
-    adminChannels = [];
     if (channelInviteDialog.open) channelInviteDialog.close();
-    $("#admin-channels").replaceChildren();
-    $("#admin-users").replaceChildren();
   }
   account = data.user;
   accountLoaded = true;
   ownedChannels = data.channels || [];
+  ownedFollowerCount = data.total_followers || 0;
+  if (changed || notificationVersion === preferenceRevision) {
+    notificationChannels = new Set(data.notification_channels || []);
+  }
   if (changed || blacklistVersion === blacklistRevision) {
     loadBlacklist(account ? data.blacklist || [] : LS.get("blacklist", []));
   }
@@ -81,12 +60,23 @@ function applyAccount(data, followVersion, blacklistVersion) {
     if (changed || followVersion === followRevision) {
       follows = new Map(data.follows.map(({ channel_id, selected }) => [channel_id, selected]));
     }
-    favs = new Set(data.favorites);
+    if (changed || likeVersion === likeRevision) favs = new Set(data.favorites);
   } else {
     applyGuestFollows();
     favs = new Set(LS.get("favs", []));
   }
-  $("#admin-nav").hidden = !account?.is_admin;
+  $("#notifications-nav").hidden = !account;
+  if (changed) {
+    inbox = null;
+    inboxRequest = null;
+    inboxError = "";
+    if (account && guestAccountDialog.open) guestAccountDialog.close();
+    if (account) {
+      activeSince = lastInteraction = performance.now();
+      void refreshNotifications();
+    }
+    renderNotifications();
+  }
   updateProfileIdentity();
   showChannelOptions();
   updateChannelLinks();
@@ -103,8 +93,10 @@ async function refreshAccount() {
   const version = ++authReadVersion;
   const followVersion = followRevision;
   const blacklistVersion = blacklistRevision;
+  const notificationVersion = preferenceRevision;
+  const likeVersion = likeRevision;
   const data = await communityApi("/account");
-  if (version === authReadVersion) applyAccount(data, followVersion, blacklistVersion);
+  if (version === authReadVersion) applyAccount(data, followVersion, blacklistVersion, notificationVersion, likeVersion);
 }
 
 async function refreshHistory() {
@@ -140,9 +132,19 @@ function updateProfileIdentity() {
   $("#profile-storage").textContent = account
     ? `Synced to your account${accountHistory.length === 200 ? " · latest 200 sessions" : ""}.`
     : "Your activity stays in this browser.";
+  updateProfileFollowers();
   const accountTab = $('[data-setting="account"]');
   if (!account && accountTab.getAttribute("aria-pressed") === "true") selectSettings("appearance");
   accountTab.hidden = !account;
+}
+
+function updateProfileFollowers() {
+  const total = $("#profile-followers");
+  total.hidden = !account;
+  const count = ownedChannels.reduce((value, channel) => value + (channelInfo.get(channel.id)?.follower_count
+    ?? channel.follower_count ?? 0), 0);
+  const followers = lastTrackList === undefined ? ownedFollowerCount : count;
+  total.textContent = `${followers.toLocaleString()} total channel ${followers === 1 ? "follower" : "followers"}`;
 }
 
 let topPlays, topLoading = false;
@@ -246,7 +248,18 @@ $("#page-home").onclick = ({ target }) => {
 function followButton(item) {
   const { id } = item;
   const on = follows.has(id);
-  return `<button class="follow-btn" type="button" data-follow="${id}" aria-pressed="${on}" aria-label="${on ? "Unfollow" : "Follow"} ${esc(channelTitle(item))}">${on ? "Following" : "Follow"}</button>`;
+  return `<button class="follow-btn" type="button" data-follow="${id}" aria-pressed="${on}" aria-label="${on ? "Unfollow" : "Follow"} ${esc(channelTitle(item))}">${on ? "Unfollow" : "Follow"}</button>`;
+}
+
+function followerLabel(channel) {
+  const count = channel.follower_count;
+  return count === undefined ? "" : ` · ${count.toLocaleString()} ${count === 1 ? "follower" : "followers"}`;
+}
+
+function notificationButton(channel) {
+  if (!account || !follows.has(channel.id)) return "";
+  const enabled = notificationChannels.has(channel.id);
+  return `<button class="btn channel-notify" type="button" data-notify="${channel.id}" aria-pressed="${enabled}" aria-label="Notifications for ${esc(channelTitle(channel))}">${ic("bell")}<span>${enabled ? "Notifications on" : "Notify me"}</span></button>`;
 }
 
 function feedTracks(publicIds) {
@@ -275,7 +288,7 @@ function feedRow(track, item, plain = false) {
     <span class="track-source"><span dir="auto">${esc(track.artist || "Unknown artist")}</span>
       ${plain ? "" : `<span><a href="#explore/${item.id}">${esc(item.invite_only ? channelTitle(item) : channelIdentity(item))}</a><i class="sep"> · </i>${followButton(item)}</span>`}</span>
     <span class="track-time">${durationLabel(durationOf(track))}</span>
-    <button class="mini" type="button" data-feed-fav="${esc(track.id)}" aria-label="Favorite" aria-pressed="${liked}">${ic("heart", liked)}</button>
+    <button class="mini track-like" type="button" data-feed-fav="${esc(track.id)}" aria-label="${likeLabel(track, liked)}" aria-pressed="${liked}">${likeContent(track, liked)}</button>
     <button class="mini" type="button" data-feed-more="${esc(track.id)}" aria-label="More actions for ${esc(track.title)}" aria-haspopup="dialog" aria-controls="track-menu">${ic("more")}</button>
   </li>`;
 }
@@ -314,8 +327,8 @@ function renderExplore() {
     if (!status && !tracks.length) status = "There are no tracks in this playlist yet.";
     content.innerHTML = `<div class="channel-hero">${avatar(channel, "lg")}
         <div>${channel.invite_only ? "" : `<strong>${esc(channelIdentity(channel))}</strong>`}
-        <small>${channel.visibility === "private" ? "Private" : "Public"} · ${tracks.length} ${tracks.length === 1 ? "track" : "tracks"}${channel.tier === "featured" ? " · Featured" : ""}</small></div>
-        ${followButton(channel)}
+        <small>${channel.visibility === "private" ? "Private" : "Public"} · ${tracks.length} ${tracks.length === 1 ? "track" : "tracks"}${followerLabel(channel)}${channel.tier === "featured" ? " · Featured" : ""}</small></div>
+        <span class="channel-hero-actions">${notificationButton(channel)}${followButton(channel)}</span>
       </div>
       ${channel.archive ? `<a class="text-link" href="${mediaBase}/download-all?channel=${channel.id}" download>${ic("dl")}Download ZIP</a>` : ""}
       <div class="track-head track-grid" aria-hidden="true"><span>Title</span><span>Artist</span><span>Time</span></div>
@@ -331,7 +344,7 @@ function renderExplore() {
     content.innerHTML = `<ul class="collection-list results" aria-label="Channels">${matches.map((item) => {
       const count = counts.get(item.id) || 0;
       return `<li><a class="collection-main" href="#explore/${item.id}">${avatar(item, "lg")}
-        <span><strong dir="auto">${esc(channelTitle(item))}</strong><small>${item.invite_only ? "" : `@${item.id} · `}${count} ${count === 1 ? "track" : "tracks"}${item.tier === "featured" ? " · Featured" : ""}</small></span></a>
+        <span><strong dir="auto">${esc(channelTitle(item))}</strong><small>${item.invite_only ? "" : `@${item.id} · `}${count} ${count === 1 ? "track" : "tracks"}${followerLabel(item)}${item.tier === "featured" ? " · Featured" : ""}</small></span></a>
         ${followButton(item)}</li>`;
     }).join("")}</ul>`;
     if (!status && !publicChannels.length) status = "No public channels have been added yet.";
@@ -362,7 +375,7 @@ function setFollow(id, enabled, listener) {
   updateChannelLinks();
   render();
   for (const button of $$(`[data-follow="${id}"]`)) {
-    button.textContent = enabled ? "Following" : "Follow";
+    button.textContent = enabled ? "Unfollow" : "Follow";
     button.setAttribute("aria-pressed", enabled);
     button.setAttribute("aria-label", `${enabled ? "Unfollow" : "Follow"} ${channelName(id)}`);
   }
@@ -375,7 +388,7 @@ function updateNowFollow() {
   if (holder.hidden) return;
   const following = follows.has(id);
   const toggle = $("#follow-toggle");
-  toggle.textContent = following ? "Following" : "Follow";
+  toggle.textContent = following ? "Unfollow" : "Follow";
   toggle.setAttribute("aria-pressed", following);
   toggle.setAttribute("aria-label", `${following ? "Unfollow" : "Follow"} ${channelName(id)}`);
   if (!following) $("#follow-confirm").hidden = true;
@@ -410,9 +423,20 @@ async function changeFollow(id, enabled, button) {
   const listener = account?.id;
   button.disabled = true;
   try {
-    if (listener) await communityApi(`/follows/${id}`, enabled ? "PUT" : "DELETE");
+    const data = listener ? await communityApi(`/follows/${id}`, enabled ? "PUT" : "DELETE") : null;
     if (account?.id !== listener) return;
+    if (!enabled) {
+      notificationChannels.delete(id);
+      preferenceRevision++;
+    }
+    if (data?.follower_count != null && channelInfo.has(id)) channelInfo.get(id).follower_count = data.follower_count;
     setFollow(id, enabled, listener);
+    updateProfileFollowers();
+    if (!$("#page-explore").hidden) {
+      const restoreFocus = document.activeElement === button;
+      renderExplore();
+      if (restoreFocus) $(`[data-follow="${id}"]`)?.focus({ preventScroll: true });
+    }
     toast(`${enabled ? "Following" : "Unfollowed"} ${channelName(id)}`);
     if (!enabled && channelInfo.get(id)?.visibility === "private") await load(false, true);
   } catch (error) {
@@ -425,13 +449,34 @@ async function changeFollow(id, enabled, button) {
 $("#explore-content").onclick = async ({ target }) => {
   const follow = target.closest("[data-follow]");
   if (follow) return changeFollow(follow.dataset.follow, !follows.has(follow.dataset.follow), follow);
+  const notify = target.closest("[data-notify]");
+  if (notify) {
+    const id = notify.dataset.notify;
+    const listener = account?.id;
+    const enabled = !notificationChannels.has(id);
+    notify.disabled = true;
+    try {
+      await communityApi(`/follows/${id}/notifications`, "PUT", { enabled });
+      if (account?.id !== listener || !follows.has(id)) return;
+      if (enabled) notificationChannels.add(id);
+      else notificationChannels.delete(id);
+      preferenceRevision++;
+      const rendered = $(`[data-notify="${id}"]`);
+      rendered?.setAttribute("aria-pressed", enabled);
+      if (rendered) rendered.querySelector("span").textContent = enabled ? "Notifications on" : "Notify me";
+    } catch (error) {
+      showFormError(error.message);
+    } finally {
+      notify.disabled = false;
+    }
+    return;
+  }
   const more = target.closest("[data-feed-more-posts]");
   if (more) { feedLimit += 12; return renderExplore(); }
   const feed = target.closest("[data-feed-play]");
   if (feed) {
     const id = feed.dataset.feedPlay;
     if (isActiveTrack(id)) return openFullPlayer(feed);
-    if (isActiveTrack(id)) return toggle();
     const own = feed.closest("[data-channel]")?.dataset.channel;
     playlistChannel = own || null;
     playlistTracks = own ? null : feedOrder.slice();
@@ -439,11 +484,7 @@ $("#explore-content").onclick = async ({ target }) => {
   }
   const favorite = target.closest("[data-feed-fav]");
   if (favorite) {
-    await toggleFav(favorite.dataset.feedFav);
-    const on = favs.has(favorite.dataset.feedFav);
-    favorite.setAttribute("aria-pressed", on);
-    favorite.innerHTML = ic("heart", on);
-    return;
+    return toggleFav(favorite.dataset.feedFav);
   }
   const menu = target.closest("[data-feed-more]");
   if (menu) return openTrackMenu(byId(menu.dataset.feedMore), menu);
@@ -474,12 +515,62 @@ $("#profile-edit").onclick = () => {
   editor.querySelector("input").focus();
 };
 
-const passwordField = (label, name = "password", autocomplete = "current-password") =>
-  `<label>${label}<input type="password" name="${name}" autocomplete="${autocomplete}" required minlength="8" maxlength="128"></label>`;
-const usernameField = (value = "") => `<label>Username<input name="username" value="${esc(value)}" autocomplete="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_]+" autocapitalize="none" spellcheck="false"></label>`;
-const submit = (text) => `<button class="btn primary" type="submit">${text}</button>`;
 const accountParams = () => new URLSearchParams(location.hash.match(/^#account\?(.*)$/)?.[1]);
 const isInviteToken = (token) => typeof token === "string" && /^[A-Za-z0-9_-]{43}$/.test(token);
+const guestAccountDialog = $("#guest-account-dialog");
+const guestAccountContent = $("#guest-account-content");
+let guestPromptShown = false;
+
+function renderGuestAccount() {
+  const action = accountMode;
+  const modes = [["login", "Sign in"], ["signup", "Create account"]];
+  if (CFG.recovery) modes.push(["forgot", "Forgot password"]);
+  guestAccountContent.innerHTML = `<div class="settings-tabs" aria-label="Account options">${modes
+    .map(([mode, label]) => `<button type="button" data-account-mode="${mode}" aria-pressed="${action === mode}">${label}</button>`).join("")}</div>
+    <form class="fields" data-account-action="${action}">
+      ${usernameField()}
+      ${action === "forgot" ? "" : passwordField("Password", "password", action === "signup" ? "new-password" : "current-password")}
+      ${action === "signup" ? `${passwordField("Confirm password", "password_confirmation", "new-password")}
+        <label>Email (optional)<input type="email" name="email" autocomplete="email"><small>You can add this later in Account settings.</small></label>` : ""}
+      ${action !== "forgot" ? `<div class="policy-acceptance">
+        <label><input type="checkbox" name="privacy_policy_version" value="${esc(CFG.privacyPolicyVersion)}" required> I accept the Privacy Policy.</label>
+        <a href="/privacy" target="_blank" rel="noopener" aria-label="Read the Privacy Policy (opens in a new tab)">Read it</a>
+      </div>` : ""}
+      ${submit(action === "forgot" ? "Send reset link" : modes.find(([mode]) => mode === action)[1])}
+    </form>`;
+}
+
+function openGuestAccount() {
+  if (!CFG.accounts || !accountLoaded || account || guestAccountDialog.open) return;
+  guestPromptShown = true;
+  try { sessionStorage.setItem("ttv_guest_prompt", "1"); } catch {}
+  $("#guest-account-description").textContent = isInviteToken(accountParams().get("invite"))
+    ? "Sign in or create an account to accept this channel invite."
+    : "Sign in to sync your likes, follows and listening history.";
+  setStatus("#guest-account-status", "");
+  const alert = guestAccountDialog.querySelector(".form-alert");
+  if (alert) alert.hidden = true;
+  renderGuestAccount();
+  guestAccountDialog.showModal();
+  guestAccountContent.querySelector("input").focus();
+}
+
+function maybeShowGuestPrompt() {
+  if (!guestPromptShown && cookieNotice.hidden && pageRoute() === "home" && !sharedKey) openGuestAccount();
+}
+
+cookieNotice.addEventListener("dismiss", maybeShowGuestPrompt);
+
+guestAccountContent.onclick = ({ target }) => {
+  const mode = target.closest("[data-account-mode]")?.dataset.accountMode;
+  if (!mode) return;
+  accountMode = mode;
+  setStatus("#guest-account-status", "");
+  const alert = guestAccountDialog.querySelector(".form-alert");
+  if (alert) alert.hidden = true;
+  renderGuestAccount();
+  guestAccountContent.querySelector("input").focus();
+};
 
 function avatarFields(custom, resetLabel) {
   return `<label>Profile image<input name="image" type="file" accept="image/jpeg,image/png,image/webp">
@@ -520,18 +611,11 @@ function renderAccount() {
     return;
   }
   if (!account) {
-    const action = accountMode;
     intro.textContent = isInviteToken(invite) ? "Sign in or create an account to accept the channel invite."
-      : "Keep using the player as a guest, or sign in to sync your library and listening history.";
-    const modes = [["login", "Sign in"], ["signup", "Create account"], ["forgot", "Forgot password"]];
-    content.innerHTML = `<div class="settings-tabs" aria-label="Account options">${modes.filter(([mode]) => mode !== "forgot" || CFG.recovery)
-      .map(([mode, label]) => `<button type="button" data-account-mode="${mode}" aria-pressed="${action === mode}">${label}</button>`).join("")}</div>
-      <form class="fields" data-account-action="${action}">
-        ${usernameField()}
-        ${action === "signup" ? "<small>Use 3–32 letters, numbers, or underscores. Email is optional and can be added later.</small>" : ""}
-        ${action === "forgot" ? "" : passwordField("Password", "password", action === "signup" ? "new-password" : "current-password")}
-        ${submit(action === "forgot" ? "Send reset link" : modes.find(([mode]) => mode === action)[1])}
-      </form>`;
+      : "Sign in to sync your library and listening history.";
+    content.innerHTML = '<button class="btn primary" type="button" id="open-guest-account" aria-haspopup="dialog">Sign in or create an account</button>';
+    $("#open-guest-account").onclick = openGuestAccount;
+    if (isInviteToken(invite)) openGuestAccount();
     return;
   }
   content.replaceChildren();
@@ -553,7 +637,7 @@ function renderAccount() {
       <p id="channel-request-status" role="status"></p>
       <ul class="collection-list">${ownedChannels.map((item) => `<li><div class="collection-main"><span>
         ${item.status === "approved" ? `<a href="#explore/${item.id}"><strong dir="auto">${esc(channelTitle(item))}</strong></a>` : `<strong dir="auto">${esc(channelTitle(item))}</strong>`}
-        <small>${item.status === "pending" ? "Awaiting review" : item.status === "rejected" ? "Request declined" : `${item.visibility === "private" ? "Private" : "Public"} · ${item.tier === "featured" ? "Featured" : "Normal"}`}</small></span></div>
+        <small>${item.status === "pending" ? "Awaiting review" : item.status === "rejected" ? "Request declined" : `${item.visibility === "private" ? "Private" : "Public"} · ${item.tier === "featured" ? "Featured" : "Normal"}${followerLabel(channelInfo.get(item.id) || item)}`}</small></span></div>
         <div class="collection-actions">
           ${item.status === "approved" ? `<button type="button" class="btn" data-channel-visibility="${item.visibility === "private" ? "public" : "private"}" data-channel="${item.id}">Make music ${item.visibility === "private" ? "public" : "private"}</button>` : ""}
           ${item.status === "approved" ? `<button type="button" class="btn" data-manage-invite="${item.id}" aria-haspopup="dialog" aria-controls="channel-invite-dialog">Invite link</button>` : ""}
@@ -585,29 +669,22 @@ function renderAccountSettings() {
         <form class="fields" data-account-action="password">${passwordField("Current password")}
           ${passwordField("New password", "new_password", "new-password")}${submit("Save password")}</form>
       </details>
-      ${CFG.recovery || account.email ? `<details><summary>Recovery email</summary>
-        <p>${account.email ? `Verified: ${esc(account.email)}` : "Optional. Verify an email address to reset your password if you forget it."}</p>
+      <details><summary>Recovery email</summary>
+        <p>${account.email ? `Verified: ${esc(account.email)}` : "A verified email lets you reset your password."}</p>
+        ${account.pending_email ? `<p>Awaiting verification: ${esc(account.pending_email)}</p>` : ""}
         <form class="fields" data-account-action="email">
-          ${CFG.recovery ? '<label>New recovery email<input type="email" name="email" autocomplete="email"></label>' : ""}
+          <label>Recovery email<input type="email" name="email" autocomplete="email" value="${esc(account.pending_email || "")}"></label>
           ${passwordField("Current password")}
-          <div class="collection-actions">${CFG.recovery ? '<button class="btn primary" type="submit" value="verify">Send verification link</button>' : ""}
-          ${account.email ? '<button class="btn" type="submit" value="remove">Remove email</button>' : ""}</div>
-        </form></details>` : ""}
+          <div class="collection-actions"><button class="btn primary" type="submit" value="verify">${CFG.recovery ? "Send verification link" : "Save email"}</button>
+          ${account.email || account.pending_email ? '<button class="btn" type="submit" value="remove" formnovalidate>Remove email</button>' : ""}</div>
+        </form>
+        ${CFG.recovery ? "" : "<p>Email verification is currently unavailable.</p>"}
+      </details>
       <details><summary>Delete account</summary>
-         <p>This deletes your account, listening history, favorites, blacklist, and all channels you own from TTV Music.</p>
+         <p>This deletes your account, listening history, likes, blacklist, and all channels you own from TTV Music.</p>
         <form class="fields" data-account-action="delete">${passwordField("Current password")}${submit("Permanently delete my account")}</form>
       </details>
       <button class="btn" type="button" data-logout>Sign out</button>`;
-}
-
-function parseChannel(input, allowInvite = false) {
-  const text = input.trim();
-  const invite = text.match(/^(?:https?:\/\/)?(?:www\.)?t\.me\/(?:\+|joinchat\/)([A-Za-z0-9_-]{1,100})\/?$/i);
-  if (allowInvite && invite) return { invite: invite[1] };
-  const id = text.replace(/^(?:https?:\/\/)?(?:www\.)?t\.me\//i, "").replace(/^@|\/$/g, "").toLowerCase();
-  if (/^[a-z0-9_]{1,64}$/.test(id)) return { id };
-  throw new Error(allowInvite ? "Enter a Telegram @username, public channel link, or invite link."
-    : "Enter a public Telegram username or t.me/username link.");
 }
 
 async function updateCommunity() {
@@ -620,8 +697,9 @@ async function submitAccount(event) {
   const { currentTarget } = event;
   const form = event.target;
   const action = form.dataset.accountAction;
+  const inDialog = currentTarget === guestAccountContent;
   const inSettings = currentTarget.id === "account-settings-content";
-  const status = inSettings ? "#account-settings-status" : ["profile", "avatar"].includes(action) ? "#profile-edit-status"
+  const status = inDialog ? "#guest-account-status" : inSettings ? "#account-settings-status" : ["profile", "avatar"].includes(action) ? "#profile-edit-status"
     : ["request", "channel-avatar"].includes(action) ? "#channel-request-status" : "#account-status";
   const fields = Object.fromEntries(new FormData(form));
   const button = event.submitter || form.querySelector("[type=submit]");
@@ -632,12 +710,13 @@ async function submitAccount(event) {
       channelRequest = parseChannel(fields.channel, true);
     } catch (error) {
       form.elements.channel.setAttribute("aria-invalid", "true");
-      setStatus(status, error.message, true);
+      formError(status, error.message);
       return;
     }
   }
   button.disabled = true;
   setStatus(status, "Saving…");
+  let emailWarning = "";
   try {
     let message;
     if (action === "request") {
@@ -662,8 +741,8 @@ async function submitAccount(event) {
     } else if (action === "email") {
       const remove = button.value === "remove";
       if (!remove && !fields.email) throw new Error("Enter a recovery email address.");
-      await communityApi("/account/email", "PUT", { email: remove ? null : fields.email, password: fields.password });
-      message = remove ? "Recovery email removed." : "Check your inbox for the verification link.";
+      const { verification_sent: sent } = await communityApi("/account/email", "PUT", { email: remove ? null : fields.email, password: fields.password });
+      message = remove ? "Recovery email removed." : sent ? "Check your inbox for the verification link." : "Email saved for verification.";
     } else if (action === "password") {
       await communityApi("/account/password", "PUT", fields);
       message = "Password changed.";
@@ -674,13 +753,25 @@ async function submitAccount(event) {
       message = "Account deleted. You can continue as a guest.";
     } else {
       if (action === "verify" || action === "reset") fields.token = accountParams().get(action);
-      await communityApi(`/account/${action}`, "POST", fields);
+      if (action === "signup") {
+        if (fields.password !== fields.password_confirmation) {
+          form.elements.password_confirmation.setAttribute("aria-invalid", "true");
+          form.elements.password_confirmation.focus();
+          throw new Error("The passwords do not match.");
+        }
+        fields.email = fields.email.trim() || null;
+      }
+      const result = await communityApi(`/account/${action}`, "POST", fields);
       if (action === "verify" || action === "reset") history.replaceState(null, "", "#profile");
       if (["login", "signup", "reset"].includes(action)) LS.set("account_changed", Date.now());
       message = {
         verify: "Recovery email verified.", reset: "Password reset. You can sign in with your new password.",
-        login: "Signed in.", signup: "Account created.", forgot: "If that username has a verified email, a reset link is on its way.",
+        login: "Signed in.", signup: result.verification_sent ? "Account created. Check your email for a verification link." : "Account created.",
+        forgot: "If that username has a verified email, a reset link is on its way.",
       }[action];
+      if (action === "signup" && result.verification_sent === false) {
+        emailWarning = "Account created. The verification email could not be sent. Retry in Account settings.";
+      }
       if (action === "reset") accountMode = "login";
     }
     if (action !== "forgot") await updateCommunity();
@@ -703,9 +794,9 @@ async function submitAccount(event) {
       if (action !== "forgot" && !$("#page-profile").hidden) renderAccount();
       const notice = $(status);
       if (notice) setStatus(status, message);
-      if (account && ["login", "verify"].includes(action)) toast(message);
+      if (account && ["login", "signup", "verify"].includes(action)) toast(message, 4500);
       if (action === "signup" && !$("#page-profile").hidden && $("#channel-request")) {
-        setStatus("#channel-request-status", "Account created. You can now request a channel.");
+        setStatus("#channel-request-status", message);
         $("#channel-request").focus();
       }
       if (["profile", "avatar", "channel-avatar"].includes(action) && notice) {
@@ -717,15 +808,23 @@ async function submitAccount(event) {
           editor.querySelector("summary").focus();
         }
       }
+      if (emailWarning) showFormError(emailWarning);
     }
   } catch (error) {
-    if ($(status)) setStatus(status, error.message, true);
+    formError(status, error.message);
   } finally {
     button.disabled = false;
   }
 }
 
-for (const id of ["account-content", "profile-controls", "account-settings-content"]) $(`#${id}`).onsubmit = submitAccount;
+for (const id of ["guest-account-content", "account-content", "profile-controls", "account-settings-content"]) $(`#${id}`).onsubmit = submitAccount;
+guestAccountContent.oninput = ({ target }) => {
+  const confirmation = target.form?.elements.password_confirmation;
+  if (confirmation?.hasAttribute("aria-invalid")) {
+    confirmation.removeAttribute("aria-invalid");
+    setStatus("#guest-account-status", "");
+  }
+};
 $("#profile-controls").oninput = ({ target }) => {
   if (target.id === "channel-request" && target.hasAttribute("aria-invalid")) {
     target.removeAttribute("aria-invalid");
@@ -736,15 +835,9 @@ $("#profile-controls").oninput = ({ target }) => {
 async function handleAccountClick({ target }) {
   const button = target.closest("button");
   if (!button || button.type === "submit") return;
-  const { accountMode: mode, channel, channelVisibility, removeChannel, manageInvite } = button.dataset;
+  const { channel, channelVisibility, removeChannel, manageInvite } = button.dataset;
   if (manageInvite) return openChannelInvite(ownedChannels.find((item) => item.id === manageInvite));
-  if (mode) {
-    accountMode = mode;
-    renderAccount();
-    $("#account-content input")?.focus();
-    setStatus("#account-status", "");
-    return;
-  }
+  if (!channelVisibility && !removeChannel) return;
   if (removeChannel && !confirm(`Permanently remove ${channelTitle(ownedChannels.find((item) => item.id === removeChannel) ?? { id: removeChannel })} from TTV Music?`)) return;
   const status = "#channel-request-status";
   button.disabled = true;
@@ -758,7 +851,7 @@ async function handleAccountClick({ target }) {
     renderAccount();
     if ($(status)) setStatus(status, removeChannel ? "Channel removed." : `Music is now ${channelVisibility} on TTV Music.`);
   } catch (error) {
-    if ($(status)) setStatus(status, error.message, true);
+    formError(status, error.message);
   } finally {
     button.disabled = false;
   }
@@ -779,7 +872,7 @@ $("#account-settings-content").onclick = async ({ target }) => {
     if (!$("#page-settings").hidden) $('[data-setting="appearance"]').focus();
     toast("Signed out.");
   } catch (error) {
-    setStatus("#account-settings-status", error.message, true);
+    formError("#account-settings-status", error.message);
   } finally {
     button.disabled = false;
   }
@@ -829,7 +922,7 @@ async function changeChannelInvite(method) {
     showChannelInviteButtons();
     setStatus("#channel-invite-status", token ? "Copy this link before closing." : "Invite link disabled. Existing follows are still active.");
   } catch (error) {
-    if (channelInviteDialog.open && account?.id === listener) setStatus("#channel-invite-status", error.message, true);
+    if (channelInviteDialog.open && account?.id === listener) formError("#channel-invite-status", error.message);
     return;
   } finally {
     createInvite.disabled = revokeInvite.disabled = closeInvite.disabled = false;
@@ -874,101 +967,118 @@ $("#accept-invite").onclick = async ({ currentTarget }) => {
     showPage(true);
     toast(`Following ${channelName(id)}`);
   } catch (error) {
-    if (inviteToken() === token) setStatus("#invite-status", error.message, true);
+    if (inviteToken() === token) formError("#invite-status", error.message);
   } finally {
     currentTarget.disabled = false;
   }
 };
 
-function adminChannelForm(channel, users) {
-  const { id = "", title = "", status = "approved", tier = "normal", visibility = "public", owner_id: owner = null,
-    invite_only: inviteOnly, telegram_invite: invite } = channel;
-  const options = (name, values, current) => `<label>${name[0].toUpperCase() + name.slice(1)}<select name="${name}">${values.map((value) =>
-    `<option value="${value}" ${value === current ? "selected" : ""}>${value[0].toUpperCase() + value.slice(1)}</option>`).join("")}</select></label>`;
-  return `<form class="fields admin-fields" data-admin-channel="${id}">
-    ${id ? "" : '<label>Public Telegram username or link<input name="channel" required maxlength="130"></label>'}
-    <label>Title override<input name="title" value="${esc(title)}" maxlength="100"></label>
-    <label>Owner<select name="owner_id" ${inviteOnly ? "required" : ""}>${inviteOnly ? "" : '<option value="">Site-owned</option>'}${users.map((user) =>
-      `<option value="${user.id}" ${user.id === owner ? "selected" : ""}>@${user.username}</option>`).join("")}</select></label>
-    ${inviteOnly ? `<p>Music is ${visibility} on TTV Music. The owner controls who can listen. The sync account must already be a channel member.
-      ${invite ? `<a href="https://t.me/+${encodeURIComponent(invite)}" target="_blank" rel="noopener noreferrer">Open Telegram invite</a>` : ""}</p>`
-      : options("visibility", ["public", "private"], visibility)}
-    ${options("status", ["pending", "approved", "rejected"], status)}
-    ${options("tier", ["normal", "featured"], tier)}
-    <div class="collection-actions">${submit(id ? "Save channel" : "Add channel")}
-      ${id && !owner && status === "approved" ? `<button type="button" class="btn" data-manage-invite="${id}" aria-haspopup="dialog" aria-controls="channel-invite-dialog">Invite link</button>` : ""}
-      ${id ? `<button type="button" class="btn" data-admin-remove-channel="${id}">Remove</button>` : ""}</div></form>`;
+/* ---------- in-app notifications and activity ---------- */
+let inbox = null;
+let inboxRequest = null;
+let inboxError = "";
+const inboxTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+function renderNotifications() {
+  const badge = $("#notifications-badge");
+  const unread = inbox?.filter((item) => item.unread).length || 0;
+  badge.hidden = !account || !unread;
+  badge.textContent = unread;
+  $("#notifications-read").hidden = !unread;
+  if ($("#page-notifications").hidden) return;
+  setStatus("#notifications-status", !account ? "Sign in to see your notifications."
+    : inboxError || (!inbox ? "Loading notifications…" : inbox.length ? "" : "No notifications yet. Follow a channel and turn on notifications for new tracks."), Boolean(inboxError));
+  $("#notifications-list").innerHTML = (inbox || []).map((item) => {
+    const approval = item.track_id === 0;
+    const source = channelInfo.get(item.channel_id);
+    const href = approval ? "#profile" : trackHref(`${item.channel_id}:${item.track_id}`);
+    return `<li class="notification-item${item.unread ? " unread" : ""}">
+      <a class="collection-main" href="${href}" data-notification="${item.id}"><span>
+        <strong dir="auto">${esc(approval ? `${item.title} was approved` : item.title)}</strong>
+        <small>${approval ? "Channel request" : source ? `New track · ${esc(channelTitle(source))}` : "New track"} ·
+          ${inboxTime.format(new Date(item.created_at))}${item.unread ? " · Unread" : ""}</small>
+      </span></a>
+      ${item.unread ? `<button class="btn" type="button" data-notification-read="${item.id}">Mark as read</button>` : ""}
+    </li>`;
+  }).join("");
 }
 
-async function renderAdmin() {
-  const version = ++adminReadVersion;
-  if (!account?.is_admin) {
-    $("#admin-channels").replaceChildren();
-    $("#admin-users").replaceChildren();
-    setStatus("#admin-status", accountLoaded ? "Administrator access is required." : "Checking your session…");
-    return;
-  }
-  setStatus("#admin-status", "Loading users and channels…");
+async function refreshNotifications() {
+  if (!account || inboxRequest) return;
+  const listener = account.id;
+  const request = communityApi("/notifications", "GET", undefined, false, true);
+  inboxRequest = request;
   try {
-    const data = await communityApi("/admin");
-    if (version !== adminReadVersion || !account?.is_admin) return;
-    const { users, channels } = data;
-    adminChannels = channels;
-    const names = new Map(users.map((user) => [user.id, "@" + user.username]));
-    $("#admin-channels").innerHTML = `<details><summary>Add a channel</summary>${adminChannelForm({}, users)}</details>` + channels.map((channel) =>
-      `<details><summary>${esc(channel.invite_only ? channelTitle(channel) : channelIdentity(channel))} · ${channel.status === "pending" ? "Awaiting review" : channel.status} · ${esc(names.get(channel.owner_id) || "Site-owned")}</summary>
-      ${adminChannelForm(channel, users)}</details>`).join("");
-    $("#admin-users").innerHTML = users.map((user) => `<details><summary>@${user.username}${user.is_admin ? " · Admin" : ""}</summary>
-      <form class="fields" data-admin-user="${user.id}"><label>Display name<input name="display_name" value="${esc(user.display_name)}" maxlength="60"></label>
-        <div class="collection-actions">${submit("Save user")}${user.is_admin ? "" : `<button type="button" class="btn" data-admin-remove-user="${user.id}">Delete user and channels</button>`}</div></form></details>`).join("");
-    setStatus("#admin-status", "");
-  } catch (error) {
-    if (version === adminReadVersion) setStatus("#admin-status", error.message, true);
-  }
-}
-
-$("#page-admin").onsubmit = async (event) => {
-  event.preventDefault();
-  const form = event.target;
-  const fields = Object.fromEntries(new FormData(form));
-  const button = event.submitter || form.querySelector("[type=submit]");
-  button.disabled = true;
-  try {
-    if (form.dataset.adminUser) {
-      await communityApi(`/admin/users/${form.dataset.adminUser}`, "PUT", fields);
-    } else {
-      const id = form.dataset.adminChannel || parseChannel(fields.channel).id;
-      delete fields.channel;
-      await communityApi(`/admin/channels/${id}`, form.dataset.adminChannel ? "PATCH" : "POST", { ...fields, owner_id: fields.owner_id || null });
+    const items = await request;
+    if (account?.id !== listener || inboxRequest !== request) return;
+    const previous = inbox && new Set(inbox.map((item) => item.id));
+    const fresh = previous ? items.filter((item) => item.unread && !previous.has(item.id)) : [];
+    inbox = items;
+    inboxError = "";
+    if (fresh.some((item) => !item.track_id)) {
+      void refreshAccount().then(() => {
+        if (!$("#page-profile").hidden && !document.activeElement?.closest("#profile-controls form")) renderAccount();
+        return load(true);
+      }).catch(() => {});
     }
-    await updateCommunity();
-    await renderAdmin();
-    setStatus("#admin-status", "Changes saved.");
+    if (fresh.length && $("#page-notifications").hidden && !document.querySelector("dialog:modal")) {
+      toast(fresh.length === 1 ? "You have a new notification." : `You have ${fresh.length} new notifications.`);
+    }
   } catch (error) {
-    setStatus("#admin-status", error.message, true);
+    if (account?.id === listener && inboxRequest === request) inboxError = error.message;
   } finally {
-    button.disabled = false;
+    if (inboxRequest === request) {
+      inboxRequest = null;
+      renderNotifications();
+    }
   }
+}
+
+async function markNotifications(ids, keepalive = false) {
+  if (!ids.length || !account) return;
+  const listener = account.id;
+  try {
+    await communityApi("/notifications/read", "POST", ids, keepalive);
+    if (account?.id !== listener) return;
+    inboxRequest = null;
+    for (const item of inbox || []) if (ids.includes(item.id)) item.unread = false;
+    renderNotifications();
+  } catch (error) {
+    if (account?.id === listener) showFormError(error.message);
+  }
+}
+
+$("#notifications-read").onclick = () => markNotifications(inbox.filter((item) => item.unread).map((item) => item.id));
+$("#notifications-list").onclick = ({ target }) => {
+  const action = target.closest("[data-notification], [data-notification-read]");
+  if (!action) return;
+  const { notification, notificationRead } = action.dataset;
+  const item = inbox.find((entry) => entry.id === Number(notification || notificationRead));
+  if (item?.unread) void markNotifications([item.id], Boolean(notification));
 };
 
-$("#page-admin").onclick = async ({ target }) => {
-  const button = target.closest("[data-admin-remove-channel], [data-admin-remove-user], [data-manage-invite]");
-  if (!button) return;
-  const { adminRemoveChannel: channel, adminRemoveUser: user, manageInvite } = button.dataset;
-  if (manageInvite) return openChannelInvite(adminChannels.find((item) => item.id === manageInvite));
-  if (!confirm(channel ? `Permanently remove @${channel}?` : "Permanently delete this user and their channels?")) return;
-  button.disabled = true;
-  try {
-    await communityApi(`/admin/${channel ? "channels/" + channel : "users/" + user}`, "DELETE");
-    await updateCommunity();
-    await renderAdmin();
-    setStatus("#admin-status", channel ? "Channel removed." : "User and owned channels deleted.");
-  } catch (error) {
-    setStatus("#admin-status", error.message, true);
-  } finally {
-    button.disabled = false;
+let activeSince = performance.now(), lastInteraction = activeSince;
+for (const event of ["pointerdown", "keydown", "scroll"]) {
+  addEventListener(event, () => {
+    const now = performance.now();
+    if (now - lastInteraction > 120000) activeSince = now;
+    lastInteraction = now;
+  }, { passive: true });
+}
+document.addEventListener("visibilitychange", () => {
+  activeSince = performance.now();
+  if (!document.hidden) {
+    lastInteraction = activeSince;
+    void refreshNotifications();
   }
-};
+});
+setInterval(() => {
+  const now = performance.now();
+  if (!account || document.hidden || now - lastInteraction > 120000 || now - activeSince < 15000) return;
+  activeSince = now;
+  void communityApi("/account/activity", "POST", undefined, false, true).catch(() => {});
+}, 16000);
+setInterval(() => { if (!document.hidden) void refreshNotifications(); }, 30000);
 
 function renderCommunityPage(page) {
   if (page === "home") {
@@ -978,7 +1088,10 @@ function renderCommunityPage(page) {
   if (page === "explore") renderExplore();
   if (page === "invite") renderInvite();
   if (page === "settings") renderAccountSettings();
-  if (page === "admin") void renderAdmin();
+  if (page === "notifications") {
+    renderNotifications();
+    void refreshNotifications();
+  }
   if (page === "profile") {
     renderAccount();
     void refreshHistory();
@@ -999,6 +1112,8 @@ async function startCommunity() {
   if (CFG.accounts) {
     try {
       await refreshAccount();
+      try { guestPromptShown ||= sessionStorage.getItem("ttv_guest_prompt") === "1"; } catch {}
+      maybeShowGuestPrompt();
     } catch (error) {
       setStatus("#account-status", error.message, true);
     }
@@ -1006,7 +1121,6 @@ async function startCommunity() {
     if (!$("#page-invite").hidden) renderInvite();
     if (!$("#page-profile").hidden) renderAccount();
     if (!$("#page-settings").hidden) renderAccountSettings();
-    if (!$("#page-admin").hidden) void renderAdmin();
   }
   await load();
 }

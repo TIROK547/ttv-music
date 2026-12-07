@@ -16,6 +16,7 @@ class ChannelTrack(Track):
     channel: str
     ready: bool = True
     cover_revision: str = ""
+    like_count: int = 0
 
 
 class PublishedTrack(Track):

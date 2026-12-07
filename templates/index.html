@@ -21,6 +21,7 @@
         }
       } catch {}
     </script>
+    <script src="/static/forms.js?v={{V}}" defer></script>
     <script src="/static/app.js?v={{V}}" data-version="{{V}}" defer></script>
     <script src="/static/community.js?v={{V}}" defer></script>
   </head>
@@ -41,8 +42,8 @@
           <a href="#explore"><span data-ic="spark"></span>For You</a>
           <a href="#explore/~channels"><span data-ic="explore"></span>Discover</a>
           <a href="#profile"><span data-ic="profile"></span>Profile</a>
+          <a href="#notifications" id="notifications-nav" hidden><span data-ic="bell"></span>Notifications<span id="notifications-badge" hidden></span></a>
           <a href="#settings"><span data-ic="settings"></span>Settings</a>
-          <a href="#admin" id="admin-nav" hidden><span data-ic="admin"></span>Admin</a>
         </nav>
         <div class="channel-rail">
           <h2>Channels</h2>
@@ -88,6 +89,7 @@
               <div><h2 id="shared-label">Shared track</h2><strong id="shared-title"></strong><p id="shared-details" role="status"></p></div>
               <div class="shared-actions" hidden>
                 <button type="button" class="btn" id="shared-play"><span data-ic="play"></span>Play track</button>
+                <button type="button" class="btn track-like" id="shared-like" aria-label="Like" aria-pressed="false"><span data-ic="heart"></span></button>
                 <button type="button" class="ib" id="shared-menu" aria-label="More actions for shared track" aria-haspopup="dialog" aria-controls="track-menu"><span data-ic="more"></span></button>
               </div>
             </section>
@@ -107,16 +109,18 @@
                 <option value="az">A to Z</option>
                 <option value="long">Longest</option>
               </select>
-              <button class="btn" id="favf" aria-pressed="false"><span data-ic="heart"></span>Favorites</button>
+              <button class="btn" id="favf" aria-pressed="false"><span data-ic="heart"></span>Liked</button>
             </div>
             <details id="library-channels" hidden>
               <summary id="library-channel-summary">Channels</summary>
               <div id="library-channel-options" role="group" aria-label="Channels included in your library"></div>
             </details>
-            <div class="track-head track-grid" aria-hidden="true">
-              <span>Title</span><span>Artist / Channel</span><span>Time</span>
+            <div class="library-track-panel" id="library-track-panel" role="region" aria-label="Scrollable track list" tabindex="0" hidden>
+              <div class="track-head track-grid" aria-hidden="true">
+                <span>Title</span><span>Artist / Channel</span><span>Time</span>
+              </div>
+              <ul id="list" aria-label="Tracks"></ul>
             </div>
-            <ul id="list" aria-label="Tracks"></ul>
             <p id="st" role="status">Loading tracks…</p>
             <button type="button" class="btn" id="retry" hidden>Retry</button>
             <a class="btn" id="library-explore" href="#explore/~channels" hidden>Discover channels</a>
@@ -181,12 +185,20 @@
           <a class="btn" id="invite-sign-in" hidden>Sign in or create an account</a>
         </section>
 
+        <section class="subpage" id="page-notifications" aria-labelledby="notifications-title" hidden>
+          <header class="page-head"><h1 id="notifications-title" tabindex="-1">Notifications</h1>
+            <button type="button" class="btn" id="notifications-read" hidden>Mark all as read</button></header>
+          <p id="notifications-status" role="status"></p>
+          <ul class="collection-list" id="notifications-list"></ul>
+        </section>
+
         <section class="subpage" id="page-profile" aria-labelledby="profile-title" hidden>
           <header class="page-head profile-header">
             <span class="profile-initial" id="profile-initial" aria-hidden="true"><span>G</span><img id="profile-photo" alt="" hidden></span>
             <div><h1 id="profile-title" tabindex="-1">Guest profile</h1>
               <p id="profile-identity">Listening on this device</p>
               <p id="profile-storage"></p>
+              <p id="profile-followers" hidden></p>
             </div>
             <div class="profile-actions" id="profile-actions" hidden>
               <button type="button" class="btn" id="profile-edit">Edit profile</button>
@@ -360,20 +372,7 @@
           </section>
         </section>
 
-        <section class="subpage" id="page-admin" aria-labelledby="admin-title" hidden>
-          <header class="page-head"><div><h1 id="admin-title" tabindex="-1">Admin</h1><p>Review channel requests and manage the site's users and playlists.</p></div></header>
-          <p id="admin-status" role="status"></p>
-          <section class="settings-section" aria-labelledby="admin-channels-title">
-            <h2 id="admin-channels-title">Channels</h2>
-            <div id="admin-channels"></div>
-          </section>
-          <section class="settings-section" aria-labelledby="admin-users-title">
-            <h2 id="admin-users-title">Users</h2>
-            <div id="admin-users"></div>
-          </section>
-        </section>
-
-        <footer id="foot"></footer>
+        <footer id="foot"><a href="/privacy">Privacy Policy</a></footer>
       </main>
     </div>
 
@@ -401,7 +400,7 @@
         </div>
         <button class="ib" id="shuf" aria-label="Shuffle" aria-pressed="false"><span data-ic="shuf"></span></button>
         <button class="ib" id="rep" aria-label="Repeat" aria-pressed="false"><span data-ic="rep"></span></button>
-        <button class="ib" id="fav" aria-label="Favorite" aria-pressed="false"><span data-ic="heart"></span></button>
+        <button class="ib" id="fav" aria-label="Like" aria-pressed="false"><span data-ic="heart"></span></button>
         <button class="ib" id="vizb" aria-label="Change visualizer"><span data-ic="viz"></span></button>
       </div>
     </section>
@@ -429,7 +428,7 @@
         <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Seek 10 seconds</dd>
         <dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Adjust volume</dd>
         <dt><kbd>M</kbd></dt><dd>Mute or unmute</dd>
-        <dt><kbd>S</kbd> <kbd>R</kbd> <kbd>F</kbd></dt><dd>Shuffle, repeat, favorite</dd>
+        <dt><kbd>S</kbd> <kbd>R</kbd> <kbd>F</kbd></dt><dd>Shuffle, repeat, like</dd>
         <dt><kbd>V</kbd> <kbd>T</kbd></dt><dd>Change visualizer or theme</dd>
         <dt><kbd>/</kbd></dt><dd>Search the library</dd>
       </dl>
@@ -452,6 +451,14 @@
         </div>
         <p id="blacklist-status" role="status"></p>
       </form>
+    </dialog>
+    <dialog class="action-dialog" id="guest-account-dialog" aria-labelledby="guest-account-title" aria-describedby="guest-account-description">
+      <div class="dialog-head"><h2 id="guest-account-title">Your TTV Music account</h2>
+        <form method="dialog"><button class="btn">Continue as guest</button></form>
+      </div>
+      <p id="guest-account-description">Sign in to sync your likes, follows and listening history.</p>
+      <p id="guest-account-status" role="status"></p>
+      <div id="guest-account-content"></div>
     </dialog>
     <dialog class="action-dialog" id="channel-invite-dialog" aria-labelledby="channel-invite-title">
       <div class="dialog-head"><h2 id="channel-invite-title">Invite link</h2>
@@ -485,6 +492,7 @@
       </figure>
       <p id="qr-status" role="status"></p>
     </dialog>
+    {{COOKIE_NOTICE}}
     <div id="import-notice" hidden>
       <span id="import-message" role="status"></span>
       <button id="cancel-track-wait" class="btn" type="button">Cancel</button>

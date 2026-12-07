@@ -13,7 +13,7 @@ It includes a searchable player, public Explore playlists, optional accounts, an
 - Uses artwork embedded in the audio when it is at least as large as the Telegram thumbnail
 - Uses Telegram channel photos by default. Channel owners can upload a replacement, and signed-in listeners can set their own profile image.
 - Next track is preloaded, so songs change without a wait
-- Search, sort, favorites (saved in the browser), shuffle, repeat, keyboard shortcuts, lock-screen controls
+- Search, sort, track likes and like counts, shuffle, repeat, keyboard shortcuts, lock-screen controls
 - Open the full-screen player from the dock or the current track
 - Use the **Lyrics / Focus** dropdown in the full-screen player to turn on either option or both. Focus shows the cover and any enabled lyrics; tap to reveal playback and sharing controls for five seconds. Choose a lyrics transition in Settings or double-click synced lyrics to read the full text.
 - Track menu for Play next, Download, sharing, and blacklisting a song or its singer. Manage the blacklist in **Settings → Playlist**.
@@ -22,7 +22,8 @@ It includes a searchable player, public Explore playlists, optional accounts, an
 - Download individual tracks or get ZIPs for featured channels from Explore or Settings
 - Responsive: phones, tablets, laptops and big screens, portrait and landscape
 - Optional username/password accounts with verified email recovery, channel requests, privacy controls, and account deletion
-- Listening profile with recent plays, streaks, top tracks, artists and channels, and session history
+- Listening profile with links to recent and top tracks, listening streaks, session history, and follower totals for your channels
+- In-app notifications for approved channel requests and new music from followed channels you enable
 - Per-instance visitor limit (default 20 distinct visitors per hour)
 - Configurable branding, default theme, and footer links
 
@@ -37,10 +38,10 @@ It includes a searchable player, public Explore playlists, optional accounts, an
    update music.users set is_admin = true where username = 'your_username';
    ```
 
-   Reload the app and open **Admin**. Add existing Telegram channels or approve requests, assign an owner, and select **Normal** or **Featured**. The collector picks up approved channels on its scheduled runs.
-5. To enable optional password recovery, set `RESEND_API_KEY` and `RECOVERY_FROM` (an address on your verified Resend domain) in the app environment. Users add and verify their address in **Settings → Account**, where they can also change their username, change their password, or sign out. Username/password sign-up works without any mail configuration.
+   Open **[Admin](https://music.tirok.ir/admin)** directly, or open `/admin` on your own deployment. Add existing Telegram channels or approve requests, assign an owner, and select **Normal** or **Featured**. The collector picks up approved channels on its scheduled runs.
+5. To enable optional password recovery, set `RESEND_API_KEY` and `RECOVERY_FROM` (an address on your verified Resend domain) in the app environment. Users can supply an optional email during sign-up or add it in **Settings → Account**, where they can also change their username, change their password, or sign out. Username/password sign-up works without mail configuration. A saved email can be used for recovery after verification.
 
-To request a channel, sign in and open **Profile → Your channels**. Paste a public Telegram username, a `t.me/username` link, or an invite link such as `t.me/+…`. The request shows **Awaiting review** in both Profile and **Admin → Channels**. In Admin, set the status to **Approved** and save. Track names and covers appear as the collector discovers them. Audio becomes playable as each upload finishes.
+To request a channel, sign in and open **Profile → Your channels**. Paste a public Telegram username, a `t.me/username` link, or an invite link such as `t.me/+…`. The request shows **Awaiting review** in both Profile and **Admin → Channels**. In Admin, use **Check data** to queue a Telegram scan that counts tracks, duration, and audio size from metadata. The page shows progress and the final totals as the scheduled collector processes the request. Set the status to **Approved** and save to notify the requester. Track names and covers appear as the collector discovers them. Audio becomes playable as each upload finishes.
 
 For private Telegram channels, the Telegram account used to create `TG_SESSION` must already be a channel member. Check that the requester should have access before approving. The music starts private. After approval, its current owner can publish it for anyone to play on TTV Music or make it private again under **Profile → Your channels**. An admin can change the **Owner** in the channel settings. Keep the Telegram invite valid until the first sync resolves it. The worker then saves the Telegram channel ID and clears the invite from the request.
 
@@ -50,7 +51,9 @@ For an existing deployment, add the old channels in Admin and run a sync into th
 
 When reusing the existing bucket, set `TTV_LEGACY_BRIDGE` to the comma-separated IDs of the existing public channels during the cutover. The player reads their legacy indexes using signed URLs until the managed indexes are available. Verify signed playback before making the bucket private, then run a managed sync and remove `TTV_LEGACY_BRIDGE` after the channels have been imported.
 
-Offline audio and cover art caching work in account mode too, with the audio size limit in **Settings → Storage**. While online, the app confirms access before using a saved copy and clears the cache when you sign out or switch accounts. Offline, saved audio and covers can be used without that check. Guest follows, favorites, blacklist, and listening history stay in the browser; signing in starts a separate account library and syncs new listening activity. The signed-in profile displays up to the latest 200 sessions.
+Offline audio and cover art caching work in account mode too, with the audio size limit in **Settings → Storage**. While online, the app confirms access before using a saved copy and clears the cache when you sign out or switch accounts. Offline, saved audio and covers can be used without that check. Guest follows, likes, blacklist, and listening history stay in the browser; signing in starts a separate account library and syncs new listening activity. The signed-in profile displays up to the latest 200 sessions. Followed channel pages have a **Notify me** toggle. The **Notifications** inbox shows new tracks after discovery and records when they are read.
+
+In `/admin`, listening time uses synced playback history. Active site time is estimated in 15-second increments for signed-in listeners while the player tab is visible and has seen activity in the past two minutes. Both channel and listener statistics are available from the dashboard.
 
 ## Schedule the Vercel collector
 
@@ -188,6 +191,7 @@ Pass `?channel=<username>` to target a channel. The public track list includes a
 | Endpoint | Description |
 |---|---|
 | `GET /` | The player page |
+| `GET /admin` | Standalone administration for administrator accounts |
 | `GET /api/tracks` | Track list with channel usernames (JSON) |
 | `GET /api/stream/{id}` | Redirect to the audio stream, with byte ranges for seeking |
 | `GET /api/lyrics/{id}?channel=<username>` | Find lyrics for the track in LRCLIB (JSON) |
@@ -198,7 +202,7 @@ Pass `?channel=<username>` to target a channel. The public track list includes a
 
 ## Keyboard shortcuts
 
-`Space` play/pause, `N`/`P` next/previous, `Left`/`Right` seek 10s, `Up`/`Down` volume, `M` mute, `S` shuffle, `R` repeat, `F` favorite, `V` visualizer, `T` theme, `/` search, `?` help.
+`Space` play/pause, `N`/`P` next/previous, `Left`/`Right` seek 10s, `Up`/`Down` volume, `M` mute, `S` shuffle, `R` repeat, `F` like, `V` visualizer, `T` theme, `/` search, `?` help.
 
 On touch screens, swipe up on the player dock to open the full-screen player. Swipe down on its header or artwork to return to the dock. Swipe left or right on the dock or artwork for the next or previous track.
 

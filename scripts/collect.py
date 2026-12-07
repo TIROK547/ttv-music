@@ -19,8 +19,8 @@ from telethon.tl.types import Channel, InputMessagesFilterMusic, PeerChannel
 from accounts import one, rows
 from library import PublishedTrack
 from scripts.sync_library import (
-    S3Bucket, download_telegram_media, publish_archive, publish_track, resolve_private_invite,
-    track_metadata,
+    PrivateChannelMembershipRequired, S3Bucket, download_telegram_media, private_invite_entity,
+    publish_archive, publish_track, resolve_private_invite, track_metadata,
 )
 from storage import channel_prefix
 
@@ -29,6 +29,7 @@ SCAN_PAGE = 20
 LOCK = 672934609  # Also used by the legacy managed importer during cutover.
 CHANNEL_FIELDS = "c.id, c.generation, c.tier, c.telegram_invite, c.telegram_channel_id"
 MISSING_OBJECT = {"404", "NoSuchKey", "NotFound"}
+CHECK_PAGE = 300
 
 
 @contextmanager
@@ -44,11 +45,13 @@ def collector_bucket():
         bucket.client.close()
 
 
-async def telegram_entity(tg, db, channel, cache):
+async def telegram_entity(tg, db, channel, cache, *, inspect_only=False):
     name = channel["id"]
     if name not in cache:
         if channel["telegram_invite"]:
-            entity = await resolve_private_invite(tg, db, name, channel["generation"], channel["telegram_invite"])
+            invite = channel["telegram_invite"]
+            entity = (await private_invite_entity(tg, invite) if inspect_only
+                      else await resolve_private_invite(tg, db, name, channel["generation"], invite))
         elif channel["telegram_channel_id"]:
             peer_id = channel["telegram_channel_id"]
             try:
@@ -65,6 +68,40 @@ async def telegram_entity(tg, db, channel, cache):
             raise ValueError("Telegram channel is unavailable")
         cache[name] = entity
     return cache[name]
+
+
+async def check_channel_data(tg, db, check):
+    try:
+        async with asyncio.timeout(18):
+            entity = await telegram_entity(tg, db, check, {}, inspect_only=True)
+            offset = check["offset_id"]
+            posts = tracks = seconds = size = missing = 0
+            async for message in tg.iter_messages(
+                entity, filter=InputMessagesFilterMusic, offset_id=offset, limit=CHECK_PAGE,
+            ):
+                offset = message.id
+                posts += 1
+                if message.file and message.document:
+                    tracks += 1
+                    seconds += message.file.duration or 0
+                    size += message.file.size or 0
+                    missing += not message.file.duration
+    except Exception as error:
+        logger.warning("Telegram data check failed (%s)", type(error).__name__)
+        message = ("The Telegram sync account must be a member of this channel."
+                   if isinstance(error, PrivateChannelMembershipRequired)
+                   else "Could not read the Telegram channel. Check its link and sync account, then retry.")
+        await db.execute("""
+            update music.channel_checks set status = 'failed', error = %s, updated_at = now()
+            where channel_id = %s and job_id = %s
+            """, (message, check["id"], check["job_id"]))
+        return
+    await db.execute("""
+        update music.channel_checks set status = %s, offset_id = %s, tracks = tracks + %s,
+            seconds = seconds + %s, bytes = bytes + %s, missing_duration = missing_duration + %s, updated_at = now()
+        where channel_id = %s and job_id = %s
+        """, ("queued" if posts == CHECK_PAGE else "complete", offset, tracks, seconds, size, missing,
+              check["id"], check["job_id"]))
 
 
 async def seed_import(db, storage, channel, prefix):
@@ -158,14 +195,25 @@ async def discover_page(tg, db, storage, channel, entity, prefix, deadline):
             except Exception as error:
                 logger.warning("Track thumbnail import failed (%s)", type(error).__name__)
 
-        await db.execute("""
-            insert into music.import_tracks as existing (generation, id, document_id, data, seen_at)
-            select generation, %s, %s, %s, %s from music.imports where generation = %s
-            on conflict (generation, id) do update set document_id = excluded.document_id,
-                data = excluded.data, seen_at = excluded.seen_at,
-                attempts = case when existing.document_id = excluded.document_id then existing.attempts else 0 end,
-                retry_at = case when existing.document_id = excluded.document_id then existing.retry_at else now() end
-            """, (message.id, message.document.id, Jsonb(track.model_dump(mode="json")), cycle, generation))
+        async with db.transaction():
+            saved = await one(db, """
+                insert into music.import_tracks as existing (generation, id, document_id, data, seen_at)
+                select generation, %s, %s, %s, %s from music.imports where generation = %s
+                on conflict (generation, id) do update set document_id = excluded.document_id,
+                    data = excluded.data, seen_at = excluded.seen_at,
+                    attempts = case when existing.document_id = excluded.document_id then existing.attempts else 0 end,
+                    retry_at = case when existing.document_id = excluded.document_id then existing.retry_at else now() end
+                returning id
+                """, (message.id, message.document.id, Jsonb(track.model_dump(mode="json")), cycle, generation))
+            if saved and not prior:
+                await db.execute("""
+                    insert into music.notifications (user_id, channel_id, generation, track_id, title)
+                    select f.user_id, c.id, c.generation, %s, %s
+                    from music.follows f join music.channels c on c.id = f.channel_id
+                    where c.generation = %s and c.status = 'approved' and f.notify_since <= %s
+                        and (c.visibility = 'public' or f.user_id = c.owner_id or f.invited)
+                    on conflict do nothing
+                    """, (message.id, track.title, generation, message.date))
 
     async with db.transaction():
         more = processed < len(messages) or len(messages) == SCAN_PAGE
@@ -295,10 +343,14 @@ async def collect_once(*, serverless=True):
             select 1 from music.import_tracks t join music.channels c using (generation)
             where c.status = 'approved' and t.data->>'audio_url' is null and t.retry_at <= now() limit 1
             """)
+        check = await one(db, f"""
+            select {CHANNEL_FIELDS}, ch.job_id, ch.offset_id
+            from music.channel_checks ch join music.channels c on c.id = ch.channel_id
+            where ch.status = 'queued' order by ch.updated_at, ch.channel_id limit 1
+            """)
         transferred = 0
         with collector_bucket() as storage:
-            if channel or audio_due:
-                await asyncio.to_thread(storage.check_private, "ttv-music")
+            if channel or audio_due or check:
                 tg = TelegramClient(
                     StringSession(os.environ["TG_SESSION"]), int(os.environ["API_ID"]), os.environ["API_HASH"],
                     receive_updates=False, timeout=8, connection_retries=1, request_retries=1, flood_sleep_threshold=0,
@@ -307,7 +359,17 @@ async def collect_once(*, serverless=True):
                 try:
                     await tg.connect()
                     if not await tg.is_user_authorized():
+                        if check:
+                            await db.execute("""
+                                update music.channel_checks
+                                set status = 'failed', error = 'The Telegram sync account needs to sign in again.', updated_at = now()
+                                where channel_id = %s and job_id = %s
+                                """, (check["id"], check["job_id"]))
                         raise RuntimeError("Telegram session is unauthorized")
+                    if check:
+                        await check_channel_data(tg, db, check)
+                    if channel or audio_due:
+                        await asyncio.to_thread(storage.check_private, "ttv-music")
                     if audio_due and await next_audio(tg, db, storage, cache, priority_only=True):
                         transferred += 1
                     if channel and loop.time() - started < 45:

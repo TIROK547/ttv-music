@@ -5,7 +5,7 @@ import os
 import re
 import time
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
@@ -74,9 +74,12 @@ class AccountsTest(unittest.TestCase):
             })
         return httpx.Response(404)
 
-    def sign_up(self, suffix):
+    def sign_up(self, suffix, **fields):
         self.client.cookies.clear()
-        result = self.request("POST", "/api/account/signup", 201, {"username": (self.prefix + suffix).upper(), "password": PASSWORD})
+        result = self.request("POST", "/api/account/signup", 201, {
+            "username": (self.prefix + suffix).upper(), "password": PASSWORD, "password_confirmation": PASSWORD,
+            "privacy_policy_version": accounts.PRIVACY_POLICY_VERSION, **fields,
+        })
         self.assertIn("httponly", result.headers["set-cookie"].lower())
         self.assertIsNone(result.json()["email"])
         return result.json()["id"], self.client.cookies.get(accounts.COOKIE)
@@ -91,6 +94,146 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual(result.status_code, status, result.text[:500])
         return result
 
+    def test_signup_confirmation_optional_email_and_admin_access(self):
+        body = {"username": self.prefix + "owner", "password": PASSWORD,
+                "privacy_policy_version": accounts.PRIVACY_POLICY_VERSION}
+        self.request("POST", "/api/account/signup", 422, body)
+        mismatch = self.request("POST", "/api/account/signup", 422, {**body, "password_confirmation": "wrong-password"})
+        self.assertIn("passwords do not match", mismatch.text)
+        result = self.request("POST", "/api/account/signup", 201, {
+            **body, "password_confirmation": PASSWORD, "email": "listener@example.com",
+        }).json()
+        self.assertTrue(result["verification_sent"])
+        self.assertEqual(result["pending_email"], "listener@example.com")
+        self.assertIsNone(result["email"])
+        token = re.search(r"verify=([\w-]+)", self.mail[0]["text"])[1]
+        self.request("POST", "/api/account/verify", 200, {"token": token})
+        account = self.request("GET", "/api/account", 200).json()["user"]
+        self.assertIsNone(account["pending_email"])
+        self.assertEqual(account["email"], "listener@example.com")
+        self.assertNotIn('href="#admin"', self.request("GET", "/", 200).text)
+        self.assertIn('data-view="denied"', self.request("GET", "/admin", 403).text)
+        self.as_user()
+        self.assertIn('data-view="guest"', self.request("GET", "/admin", 200).text)
+        self.request("GET", "/api/notifications", 401)
+
+    def test_authentication_requires_current_privacy_policy(self):
+        body = {"username": self.prefix + "owner", "password": PASSWORD}
+        signup = {**body, "password_confirmation": PASSWORD}
+        for path, fields in (("/api/account/signup", signup), ("/api/account/login", body)):
+            for attempt in (fields, {**fields, "privacy_policy_version": "old-policy"}):
+                result = self.request("POST", path, 422, attempt)
+                self.assertIn("accept the current Privacy Policy", result.text)
+                self.assertNotIn("set-cookie", result.headers)
+        policy = self.request("GET", "/privacy", 200).text
+        self.assertIn("Privacy Policy", policy)
+        self.assertIn(accounts.PRIVACY_POLICY_VERSION, policy)
+        self.sign_up("owner")
+        self.as_user()
+        self.request("POST", "/api/account/login", 200, {**body, "privacy_policy_version": accounts.PRIVACY_POLICY_VERSION})
+
+    def test_admin_monitoring_check_and_channel_notifications(self):
+        owner, owner_token = self.sign_up("owner")
+        fan, fan_token = self.sign_up("fan")
+        admin, admin_token = self.sign_up("admin")
+        self.db.execute("update music.users set is_admin = true where id = %s", (admin,))
+        self.as_user(owner_token)
+        self.channel = self.request("POST", "/api/channels", 201, {"invite": "Test_channel_invite"}).json()["id"]
+        check_path = f"/api/admin/channels/{self.channel}/check"
+        self.request("POST", check_path, 403)
+        self.as_user(admin_token)
+        self.assertEqual(self.request("GET", "/admin", 200).headers["cache-control"], "no-store")
+        self.assertEqual(self.request("POST", check_path, 202).json()["status"], "queued")
+        entity = Mock(spec=Channel, title="Test channel", broadcast=True, photo=None)
+        tg = AsyncMock(return_value=ChatInviteAlready(chat=entity))
+        now = datetime.now(UTC)
+        messages = [
+            Mock(id=12, date=now + timedelta(minutes=1), file=Mock(duration=30, size=6, ext=".mp3", title="New track", performer="Artist"),
+                 document=Mock(id=112, thumbs=[])),
+            Mock(id=11, date=now - timedelta(days=1), file=Mock(duration=None, size=4, ext=".mp3", title="Old track", performer="Artist"),
+                 document=Mock(id=111, thumbs=[])),
+        ]
+
+        async def list_messages(*args, offset_id, limit, **kwargs):
+            for message in [item for item in messages if not offset_id or item.id < offset_id][:limit]:
+                yield message
+
+        tg.iter_messages = list_messages
+
+        async def check_page():
+            async with await psycopg.AsyncConnection.connect(TEST_DB, autocommit=True, row_factory=dict_row) as db:
+                check = await collect.one(db, """
+                    select c.id, c.telegram_invite, c.telegram_channel_id, ch.*
+                    from music.channels c join music.channel_checks ch on c.id = ch.channel_id where c.id = %s
+                    """, (self.channel,))
+                await collect.check_channel_data(tg, db, check)
+
+        with patch.object(collect, "CHECK_PAGE", 2):
+            self.client.portal.call(check_page)
+            self.assertEqual(self.request("POST", check_path, 202).json()["tracks"], 2)
+            self.client.portal.call(check_page)
+        check = self.request("GET", check_path, 200).json()
+        self.assertEqual((check["status"], check["tracks"], check["seconds"], check["bytes"], check["missing_duration"]),
+                         ("complete", 2, 30, 10, 1))
+        self.assertEqual(self.db.execute("select telegram_invite from music.channels where id = %s",
+                                         (self.channel,)).fetchone()[0], "Test_channel_invite")
+        settings = {"owner_id": owner, "title": "Test channel", "status": "approved", "tier": "normal", "visibility": "private"}
+        path = "/api/admin/channels/" + self.channel
+        self.request("PATCH", path, 200, settings)
+        self.request("PATCH", path, 200, settings)
+        reader = "/api/notifications"
+        self.as_user(owner_token)
+        [approval] = self.request("GET", reader, 200).json()
+        self.assertEqual((approval["track_id"], approval["unread"]), (0, True))
+        invite = self.request("POST", f"/api/channels/{self.channel}/invite", 200).json()["token"]
+        self.as_user(fan_token)
+        self.request("POST", "/api/follows/invite", 200, {"token": invite})
+        preference = f"/api/follows/{self.channel}/notifications"
+        self.request("PUT", preference, 200, {"enabled": True})
+        self.request("PUT", preference, 200, {"enabled": True})
+        self.assertIn(self.channel, self.request("GET", "/api/account", 200).json()["notification_channels"])
+        self.request("POST", "/api/account/activity", 200)
+        self.request("POST", "/api/account/activity", 200)
+        self.request("PUT", "/api/listening/sample", 200, {"started": 10, "seconds": 27, "days": {},
+                     "tracks": {f"{self.channel}:12": {"title": "New track", "artist": "Artist", "seconds": 27, "plays": 1}}},
+                     {**HEADERS, "X-TTV-Listener": fan})
+        self.request("POST", reader + "/read", 200, [approval["id"]])
+        generation = self.db.execute("select generation from music.channels where id = %s", (self.channel,)).fetchone()[0]
+        self.db.execute("insert into music.imports (generation, title) values (%s, '')", (generation,))
+
+        async def discover():
+            async with await psycopg.AsyncConnection.connect(TEST_DB, autocommit=True, row_factory=dict_row) as db:
+                await collect.discover_page(tg, db, Mock(), {"generation": generation}, entity,
+                                            channel_prefix(self.channel, generation), asyncio.get_running_loop().time() + 10)
+
+        self.client.portal.call(discover)
+        self.client.portal.call(discover)
+        [new_track] = self.request("GET", reader, 200).json()
+        self.assertEqual((new_track["track_id"], new_track["unread"]), (12, True))
+        self.request("POST", reader + "/read", 200, [new_track["id"]])
+        self.assertFalse(self.request("GET", reader, 200).json()[0]["unread"])
+        like = f"/api/likes/{self.channel}/12"
+        self.request("PUT", f"/api/likes/{self.channel}/99", 404)
+        self.assertEqual(self.request("PUT", like, 200).json()["like_count"], 1)
+        self.assertEqual(self.request("PUT", like, 200).json()["like_count"], 1)
+        self.as_user(owner_token)
+        self.assertEqual(self.request("GET", "/api/account", 200).json()["total_followers"], 2)
+        catalog = self.request("GET", "/api/catalog", 200).json()
+        self.assertEqual(catalog["channels"][0]["follower_count"], 2)
+        self.assertEqual(next(track for track in catalog["tracks"] if track["id"] == 12)["like_count"], 1)
+        self.assertTrue(self.request("GET", reader, 200).json()[0]["unread"])
+        self.as_user(fan_token)
+        self.assertEqual(self.request("DELETE", like, 200).json()["like_count"], 0)
+        self.request("DELETE", f"/api/follows/{self.channel}", 200)
+        self.assertIsNone(self.request("DELETE", f"/api/follows/{self.channel}", 200).json()["follower_count"])
+        self.assertEqual(self.request("GET", reader, 200).json(), [])
+        self.as_user(admin_token)
+        data = self.request("GET", "/api/admin", 200).json()
+        fan_row = next(user for user in data["users"] if user["id"] == fan)
+        self.assertEqual((fan_row["active_seconds"], fan_row["listening_seconds"]), (15, 27))
+        row = next(item for item in data["channels"] if item["id"] == self.channel)
+        self.assertEqual((row["tracks"], row["followers"], row["listening_seconds"]), (2, 1, 27))
+
     def test_change_username_keeps_account_and_requires_current_password(self):
         owner, owner_token = self.sign_up("owner")
         self.sign_up("fan")
@@ -104,8 +247,9 @@ class AccountsTest(unittest.TestCase):
         user = self.request("GET", "/api/account", 200).json()["user"]
         self.assertEqual((user["username"], user["id"]), (renamed, owner))
         self.as_user()
-        self.request("POST", "/api/account/login", 401, {"username": self.prefix + "owner", "password": PASSWORD})
-        self.request("POST", "/api/account/login", 200, {"username": renamed, "password": PASSWORD})
+        credentials = {"password": PASSWORD, "privacy_policy_version": accounts.PRIVACY_POLICY_VERSION}
+        self.request("POST", "/api/account/login", 401, {**credentials, "username": self.prefix + "owner"})
+        self.request("POST", "/api/account/login", 200, {**credentials, "username": renamed})
 
     def test_weekly_top_excludes_old_plays_and_private_channels(self):
         owner, owner_token = self.sign_up("owner")
@@ -431,7 +575,10 @@ class AccountsTest(unittest.TestCase):
         self.request("POST", "/api/account/reset", 200, {"token": reset, "password": new_password})
         self.as_user(owner_token)
         self.assertIsNone(self.request("GET", "/api/account", 200).json()["user"])
-        self.request("POST", "/api/account/login", 200, {"username": self.prefix + "owner", "password": new_password})
+        self.request("POST", "/api/account/login", 200, {
+            "username": self.prefix + "owner", "password": new_password,
+            "privacy_policy_version": accounts.PRIVACY_POLICY_VERSION,
+        })
         self.request("DELETE", "/api/account", 200, {"password": new_password})
         self.assertIsNone(self.request("GET", "/api/account", 200).json()["user"])
         self.request("GET", media, 404)

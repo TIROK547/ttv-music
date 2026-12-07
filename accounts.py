@@ -20,6 +20,7 @@ from avatars import avatar_response, read_avatar
 
 COOKIE = "ttv_session"
 SESSION_SECONDS = 30 * 86400
+PRIVACY_POLICY_VERSION = "2026-12-07"
 SITE_URL = os.getenv("SITE_URL", "").rstrip("/")
 MAIL_KEY = os.getenv("RESEND_API_KEY", "")
 MAIL_FROM = os.getenv("RECOVERY_FROM", "")
@@ -33,6 +34,7 @@ Visibility = Literal["public", "private"]
 DisplayName = Annotated[str, StringConstraints(strip_whitespace=True, max_length=60)]
 Token = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_-]{43}$")]
 TelegramInvite = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,100}$")]
+PositiveId = Annotated[int, Field(gt=0, le=2**63 - 1)]
 INVITE_ONLY = "(telegram_invite_digest is not null)"
 CHANNEL_ACCESS = """
     c.status = 'approved' and (c.visibility = 'public' or c.owner_id = %s or exists (
@@ -52,6 +54,15 @@ class PasswordInput(BaseModel):
 
 class Credentials(UsernameInput, PasswordInput):
     pass
+
+
+class Login(Credentials):
+    privacy_policy_version: Annotated[str, Field(max_length=32)] | None = None
+
+
+class Signup(Login):
+    password_confirmation: Password
+    email: EmailStr | None = None
 
 
 class NewPassword(PasswordInput):
@@ -99,6 +110,10 @@ class ChannelEdit(BaseModel):
 
 class Selection(BaseModel):
     selected: bool
+
+
+class NotificationPreference(BaseModel):
+    enabled: bool
 
 
 class BlacklistKey(BaseModel):
@@ -160,7 +175,8 @@ async def optional_user(request, db):
     if not token or len(token) != 43:
         return None
     return await one(db, """
-        select u.id, u.username, u.password_hash, u.display_name, u.email, u.is_admin, u.created_at, u.avatar_revision
+        select u.id, u.username, u.password_hash, u.display_name, u.email, u.pending_email,
+            u.is_admin, u.created_at, u.avatar_revision
         from music.users u join music.sessions s on s.user_id = u.id
         where s.token_hash = %s and s.expires_at > now()
         """, (digest(token),))
@@ -242,7 +258,8 @@ async def limit(request, db, action, maximum, subject=None):
 
 
 def profile(user):
-    return {key: user[key] for key in ("id", "username", "display_name", "email", "is_admin", "created_at", "avatar_revision")}
+    return {key: user[key] for key in ("id", "username", "display_name", "email", "pending_email",
+                                      "is_admin", "created_at", "avatar_revision")}
 
 
 async def follow_state(db, user_id):
@@ -262,23 +279,41 @@ async def new_session(db, request, response, user_id, expected_hash):
                         secure=request.url.scheme == "https" or SITE_URL.startswith("https://") or os.getenv("VERCEL") == "1")
 
 
+def require_privacy_acceptance(body: Login):
+    if body.privacy_policy_version != PRIVACY_POLICY_VERSION:
+        raise HTTPException(422, "Read and accept the current Privacy Policy to continue.")
+
+
 @api.post("/account/signup", status_code=201)
-async def signup(body: Credentials, request: Request, response: Response, db: DB):
+async def signup(body: Signup, request: Request, response: Response, db: DB):
+    require_privacy_acceptance(body)
+    if body.password != body.password_confirmation:
+        raise HTTPException(422, "The passwords do not match.")
     await limit(request, db, "signup", 10)
     hashed = await password_hash(body.password)
     async with db.transaction():
         user = await one(db, """
-            insert into music.users (username, password_hash) values (%s, %s)
+            insert into music.users (username, password_hash, pending_email) values (%s, %s, %s)
             on conflict (username) do nothing returning *
-            """, (body.username, hashed))
+            """, (body.username, hashed, body.email))
         if not user:
             raise HTTPException(409, "That username is already taken.")
         await new_session(db, request, response, user["id"], hashed)
-    return profile(user)
+    result = profile(user)
+    if body.email and RECOVERY:
+        token = await create_email_link(db, user, body.email, "verify")
+        if token:
+            try:
+                await deliver_email(request.app.state.http, body.email, "verify", token)
+                result["verification_sent"] = True
+            except HTTPException:
+                result["verification_sent"] = False
+    return result
 
 
 @api.post("/account/login")
-async def login(body: Credentials, request: Request, response: Response, db: DB):
+async def login(body: Login, request: Request, response: Response, db: DB):
+    require_privacy_acceptance(body)
     await limit(request, db, "login", 20, body.username)
     user = await one(db, "select * from music.users where username = %s", (body.username,))
     if not await valid_password(body.password, user):
@@ -303,20 +338,28 @@ async def account(request: Request, db: DB):
     if not user:
         return {"user": None}
     user_id = user["id"]
+    channels = await rows(db, f"""
+        select c.id, c.title, c.status, c.visibility, c.tier, c.avatar_revision, {INVITE_ONLY} as invite_only,
+            c.follow_invite_hash is not null as follow_invite_active,
+            case when c.status = 'approved' then (
+                select count(*) from music.follows f where f.channel_id = c.id
+            ) else 0 end as follower_count
+        from music.channels c where c.owner_id = %s order by c.id
+        """, (user_id,))
     return {
         "user": profile(user),
         "follows": await follow_state(db, user_id),
+        "notification_channels": [row["channel_id"] for row in await rows(db, """
+            select channel_id from music.follows where user_id = %s and notify_since is not null
+            """, (user_id,))],
         "favorites": [r["key"] for r in await rows(db, """
             select channel_id || ':' || track_id as key from music.favorites where user_id = %s
             """, (user_id,))],
         "blacklist": await rows(db, """
             select kind, key, label from music.blacklist where user_id = %s order by kind, label, key
             """, (user_id,)),
-        "channels": await rows(db, f"""
-            select id, title, status, visibility, tier, avatar_revision, {INVITE_ONLY} as invite_only,
-                follow_invite_hash is not null as follow_invite_active
-            from music.channels where owner_id = %s order by id
-            """, (user_id,)),
+        "channels": channels,
+        "total_followers": sum(channel["follower_count"] for channel in channels),
     }
 
 
@@ -400,6 +443,8 @@ async def create_email_link(db, user, email, purpose):
                             (user["id"], user["password_hash"]))
         if not current or (purpose == "reset" and current["email"] != email):
             return None
+        if purpose == "verify":
+            await db.execute("update music.users set pending_email = %s where id = %s", (email, user["id"]))
         await db.execute("""
             insert into music.email_links (token_hash, user_id, purpose, email, expires_at)
             values (%s, %s, %s, %s, now() + interval '30 minutes')
@@ -430,7 +475,11 @@ async def recovery_email(body: RecoveryEmail, request: Request, user: User, db: 
     await check_password(request, db, user, body.password)
     if body.email is not None:
         if not RECOVERY:
-            raise HTTPException(503, "Email recovery is not configured.")
+            if not await one(db, """
+                update music.users set pending_email = %s where id = %s and password_hash = %s returning id
+                """, (body.email, user["id"], user["password_hash"])):
+                raise HTTPException(401, "Sign in with your current password.")
+            return {"ok": True, "verification_sent": False}
         await limit(request, db, "email", 8, user["id"])
         token = await create_email_link(db, user, body.email, "verify")
         if not token:
@@ -439,12 +488,13 @@ async def recovery_email(body: RecoveryEmail, request: Request, user: User, db: 
     else:
         async with db.transaction():
             updated = await one(db, """
-                update music.users set email = null where id = %s and password_hash = %s returning id
+                update music.users set email = null, pending_email = null
+                where id = %s and password_hash = %s returning id
                 """, (user["id"], user["password_hash"]))
             if not updated:
                 raise HTTPException(401, "Sign in with your current password.")
             await db.execute("delete from music.email_links where user_id = %s", (user["id"],))
-    return {"ok": True}
+    return {"ok": True, "verification_sent": body.email is not None}
 
 
 @api.post("/account/forgot")
@@ -476,7 +526,8 @@ async def use_link(db, token, purpose):
 async def verify(body: TokenInput, db: DB):
     async with db.transaction():
         link = await use_link(db, body.token, "verify")
-        await db.execute("update music.users set email = %s where id = %s", (link["email"], link["user_id"]))
+        await db.execute("update music.users set email = %s, pending_email = null where id = %s",
+                         (link["email"], link["user_id"]))
         await db.execute("delete from music.email_links where user_id = %s", (link["user_id"],))
     return {"ok": True}
 
@@ -498,10 +549,10 @@ async def request_channel(body: ChannelRequest, user: User, db: DB):
     async with db.transaction():
         channel = body.id or f"private_{uuid4().hex}"
         added = await one(db, """
-            insert into music.channels (id, owner_id, visibility, telegram_invite, telegram_invite_digest)
-            values (%s, %s, %s, %s, %s)
+            insert into music.channels (id, owner_id, requested_by, visibility, telegram_invite, telegram_invite_digest)
+            values (%s, %s, %s, %s, %s, %s)
             on conflict do nothing returning id
-            """, (channel, user["id"], "private" if body.invite else "public",
+            """, (channel, user["id"], user["id"], "private" if body.invite else "public",
                   body.invite, bytes.fromhex(digest(body.invite)) if body.invite else None))
         if added and body.invite:
             await db.execute("insert into music.follows (user_id, channel_id) values (%s, %s)", (user["id"], channel))
@@ -558,6 +609,10 @@ async def lock_visible_channel(db, user_id, channel):
         raise HTTPException(404, "Channel not found.")
 
 
+async def follower_count(db, channel):
+    return (await one(db, "select count(*) as count from music.follows where channel_id = %s", (channel,)))["count"]
+
+
 @api.post("/follows/invite")
 async def follow_invite(body: TokenInput, user: User, db: DB):
     async with db.transaction():
@@ -580,7 +635,7 @@ async def follow(channel: ChannelId, user: User, db: DB):
         await lock_visible_channel(db, user["id"], channel)
         await db.execute("insert into music.follows (user_id, channel_id) values (%s, %s) on conflict do nothing",
                          (user["id"], channel))
-    return {"ok": True}
+    return {"ok": True, "follower_count": await follower_count(db, channel)}
 
 
 @api.patch("/follows/{channel}")
@@ -594,25 +649,79 @@ async def select_channel(channel: ChannelId, body: Selection, user: User, db: DB
 
 @api.delete("/follows/{channel}")
 async def unfollow(channel: ChannelId, user: User, db: DB):
-    await db.execute("delete from music.follows where user_id = %s and channel_id = %s", (user["id"], channel))
+    user_id = user["id"]
+    async with db.transaction():
+        visible = await one(db, f"""
+            select c.id from music.channels c where c.id = %s and {CHANNEL_ACCESS} for share
+            """, (channel, user_id, user_id))
+        await db.execute("delete from music.follows where user_id = %s and channel_id = %s", (user_id, channel))
+        return {"ok": True, "follower_count": await follower_count(db, channel) if visible else None}
+
+
+@api.put("/follows/{channel}/notifications")
+async def follow_notifications(channel: ChannelId, body: NotificationPreference, user: User, db: DB):
+    async with db.transaction():
+        await lock_visible_channel(db, user["id"], channel)
+        if not await one(db, """
+            update music.follows set notify_since = case when %s then coalesce(notify_since, clock_timestamp()) end
+            where user_id = %s and channel_id = %s returning channel_id
+            """, (body.enabled, user["id"], channel)):
+            raise HTTPException(404, "Follow this channel to receive notifications.")
     return {"ok": True}
+
+
+@api.get("/notifications")
+async def notifications(user: User, db: DB):
+    user_id = user["id"]
+    return await rows(db, f"""
+        select n.id, n.channel_id, n.track_id, n.title, n.created_at, n.read_at is null as unread
+        from music.notifications n join music.channels c on c.id = n.channel_id
+        where n.user_id = %s and (n.track_id = 0 or (n.generation = c.generation and {CHANNEL_ACCESS}))
+        order by n.id desc limit 100
+        """, (user_id, user_id, user_id))
+
+
+@api.post("/notifications/read")
+async def read_notifications(ids: Annotated[list[PositiveId], Field(min_length=1, max_length=100)], user: User, db: DB):
+    await db.execute("""
+        update music.notifications set read_at = now() where user_id = %s and id = any(%s) and read_at is null
+        """, (user["id"], ids))
+    return {"ok": True}
+
+
+async def like_count(db, channel, track):
+    return (await one(db, """
+        select count(*) as count from music.favorites where channel_id = %s and track_id = %s
+        """, (channel, track)))["count"]
 
 
 @api.put("/favorites/{channel}/{track}")
-async def favorite(channel: ChannelId, track: Annotated[int, Field(gt=0, le=2**63 - 1)], user: User, db: DB):
+@api.put("/likes/{channel}/{track}")
+async def favorite(channel: ChannelId, track: PositiveId, user: User, db: DB):
     async with db.transaction():
         await lock_visible_channel(db, user["id"], channel)
+        available = await one(db, """
+            select i.generation is null or t.id is not null as available
+            from music.channels c left join music.imports i using (generation)
+            left join music.import_tracks t on t.generation = i.generation and t.id = %s
+            where c.id = %s
+            """, (track, channel))
+        if not available["available"]:
+            raise HTTPException(404, "Track not found.")
         await db.execute("""
             insert into music.favorites (user_id, channel_id, track_id) values (%s, %s, %s) on conflict do nothing
             """, (user["id"], channel, track))
-    return {"ok": True}
+        return {"ok": True, "like_count": await like_count(db, channel, track)}
 
 
 @api.delete("/favorites/{channel}/{track}")
-async def unfavorite(channel: ChannelId, track: Annotated[int, Field(gt=0, le=2**63 - 1)], user: User, db: DB):
-    await db.execute("delete from music.favorites where user_id = %s and channel_id = %s and track_id = %s",
-                     (user["id"], channel, track))
-    return {"ok": True}
+@api.delete("/likes/{channel}/{track}")
+async def unfavorite(channel: ChannelId, track: PositiveId, user: User, db: DB):
+    async with db.transaction():
+        await lock_visible_channel(db, user["id"], channel)
+        await db.execute("delete from music.favorites where user_id = %s and channel_id = %s and track_id = %s",
+                         (user["id"], channel, track))
+        return {"ok": True, "like_count": await like_count(db, channel, track)}
 
 
 @api.put("/blacklist")
@@ -670,6 +779,15 @@ async def listening_history(user: User, db: DB):
     return [[row["session_id"], row["activity"]] for row in history]
 
 
+@api.post("/account/activity")
+async def record_activity(user: User, db: DB):
+    await db.execute("""
+        update music.users set active_seconds = active_seconds + 15, last_active_at = statement_timestamp()
+        where id = %s and (last_active_at is null or last_active_at <= statement_timestamp() - interval '15 seconds')
+        """, (user["id"],))
+    return {"ok": True}
+
+
 @api.put("/listening/{session_id}")
 async def save_listening(session_id: Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_-]{1,80}$")],
                          body: Listening, request: Request, user: User, db: DB):
@@ -689,13 +807,74 @@ async def save_listening(session_id: Annotated[str, StringConstraints(pattern=r"
 @api.get("/admin")
 async def admin_data(_admin: Admin, db: DB):
     return {
-        "users": await rows(db, "select id, username, display_name, is_admin from music.users order by username"),
+        "users": await rows(db, """
+            select u.id, u.username, u.display_name, u.is_admin, u.created_at, u.active_seconds, u.last_active_at,
+                l.seconds as listening_seconds, l.sessions,
+                (select count(*) from music.channels c where c.owner_id = u.id) as channels,
+                (select count(*) from music.follows f join music.channels c on c.id = f.channel_id
+                    where c.owner_id = u.id and c.status = 'approved') as followers,
+                (select count(*) from music.follows f where f.user_id = u.id) as follows,
+                (select count(*) from music.favorites f where f.user_id = u.id) as likes
+            from music.users u
+            cross join lateral (
+                select coalesce(sum(seconds), 0) as seconds, count(*) as sessions
+                from music.listening where user_id = u.id
+            ) l
+            order by u.username
+            """),
         "channels": await rows(db, f"""
-            select id, title, owner_id, status, visibility, tier, {INVITE_ONLY} as invite_only, telegram_invite,
-                follow_invite_hash is not null as follow_invite_active
-            from music.channels order by (status = 'pending') desc, status, id
+            with listening as (
+                select split_part(t.key, ':', 1) as channel_id, sum((t.value->>'seconds')::double precision) as seconds
+                from music.listening l cross join lateral jsonb_each(l.activity->'tracks') t(key, value)
+                group by 1
+            )
+            select c.id, coalesce(nullif(c.title, ''), i.title, '') as name, c.title, c.owner_id, c.requested_by,
+                c.status, c.visibility, c.tier, {INVITE_ONLY} as invite_only, c.telegram_invite,
+                c.follow_invite_hash is not null as follow_invite_active,
+                t.tracks, t.ready, t.seconds, t.bytes, i.scan_started is not null as scanning,
+                coalesce(l.seconds, 0) as listening_seconds, to_jsonb(ch) - 'job_id' - 'offset_id' as data_check,
+                (select count(*) from music.follows f where f.channel_id = c.id) as followers,
+                (select count(*) from music.favorites f where f.channel_id = c.id) as likes
+            from music.channels c
+            left join music.imports i using (generation)
+            left join music.channel_checks ch on ch.channel_id = c.id
+            left join listening l on l.channel_id = c.id
+            cross join lateral (
+                select count(*) as tracks, count(data->>'audio_url') as ready,
+                    coalesce(sum((data->>'duration')::double precision), 0) as seconds,
+                    coalesce(sum((data->>'size')::bigint), 0)::bigint as bytes
+                from music.import_tracks where generation = c.generation
+            ) t
+            order by (c.status = 'pending') desc, c.status, c.id
             """),
     }
+
+
+CHECK_COLUMNS = "channel_id, status, tracks, seconds, bytes, missing_duration, error, updated_at"
+
+
+@api.get("/admin/channels/{channel}/check")
+async def channel_data_check(channel: ChannelId, _admin: Admin, db: DB):
+    check = await one(db, f"select {CHECK_COLUMNS} from music.channel_checks where channel_id = %s", (channel,))
+    if not check:
+        raise HTTPException(404, "No data check has been requested for this channel.")
+    return check
+
+
+@api.post("/admin/channels/{channel}/check", status_code=202)
+async def queue_channel_data_check(channel: ChannelId, _admin: Admin, db: DB):
+    async with db.transaction():
+        if not await one(db, "select id from music.channels where id = %s for key share", (channel,)):
+            raise HTTPException(404, "Channel not found.")
+        check = await one(db, f"""
+            insert into music.channel_checks as ch (channel_id)
+            values (%s)
+            on conflict (channel_id) do update set job_id = excluded.job_id, offset_id = 0, tracks = 0,
+                seconds = 0, bytes = 0, missing_duration = 0, updated_at = now(), status = 'queued', error = null
+            where ch.status <> 'queued'
+            returning {CHECK_COLUMNS}
+            """, (channel,))
+        return check or await channel_data_check(channel, _admin, db)
 
 
 @api.put("/admin/users/{user_id}")
@@ -722,7 +901,8 @@ async def admin_save_channel(channel: ChannelId, body: ChannelEdit, request: Req
             raise HTTPException(404, "Owner not found.")
         if request.method == "PATCH":
             current = await one(db, f"""
-                select visibility, {INVITE_ONLY} as invite_only from music.channels where id = %s for update
+                select status, visibility, generation, requested_by, {INVITE_ONLY} as invite_only
+                from music.channels where id = %s for update
                 """, (channel,))
             if not current:
                 raise HTTPException(404, "Channel not found.")
@@ -743,11 +923,17 @@ async def admin_save_channel(channel: ChannelId, body: ChannelEdit, request: Req
                 values (%s, %s, %s, %s, %s, %s) on conflict (id) do nothing returning id
                 """, fields):
                 raise HTTPException(409, "This channel already exists. Edit it from the channel list.")
-        elif not await one(db, """
-            update music.channels set title = %s, owner_id = %s, status = %s, visibility = %s, tier = %s
-            where id = %s returning id
-            """, fields):
-            raise HTTPException(404, "Channel not found.")
+        else:
+            await db.execute("""
+                update music.channels set title = %s, owner_id = %s, status = %s, visibility = %s, tier = %s
+                where id = %s
+                """, fields)
+            if body.status == "approved" and current["status"] != "approved" and current["requested_by"]:
+                title = body.title or ("Your Telegram channel" if current["invite_only"] else f"@{channel}")
+                await db.execute("""
+                    insert into music.notifications (user_id, channel_id, generation, title)
+                    select id, %s, %s, %s from music.users where id = %s on conflict do nothing
+                    """, (channel, current["generation"], title, current["requested_by"]))
     return {"ok": True}
 
 

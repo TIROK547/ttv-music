@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    <title>Admin · {{SITE_NAME}}</title>
+    <link rel="icon" href="/static/icon.svg">
+    <link rel="stylesheet" href="/static/style.css?v={{V}}">
+    <script defer src="/static/forms.js?v={{V}}"></script>
+    <script defer src="/static/admin.js?v={{V}}"></script>
+  </head>
+  <body class="admin-body" data-view="{{ADMIN_VIEW}}">
+    <main class="admin-page">
+      <header class="page-head admin-header">
+        <div><p>{{SITE_NAME}}</p><h1>Admin</h1></div>
+        <div class="collection-actions" id="admin-actions" hidden>
+          <button type="button" class="btn" id="admin-refresh">Refresh</button>
+          <button type="button" class="btn" id="admin-logout">Sign out</button>
+        </div>
+      </header>
+      <p id="admin-status" role="status">Checking access…</p>
+      <form class="fields" id="admin-login" hidden>
+        <label>Username<input name="username" autocomplete="username" required></label>
+        <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
+        <div class="policy-acceptance">
+          <label><input type="checkbox" name="privacy_policy_version" value="{{POLICY_VERSION}}" required> I accept the Privacy Policy.</label>
+          <a href="/privacy" target="_blank" rel="noopener" aria-label="Read the Privacy Policy (opens in a new tab)">Read it</a>
+        </div>
+        <button class="btn primary" type="submit">Sign in</button>
+      </form>
+      <div id="admin-panel" hidden>
+        <dl class="admin-metrics" id="admin-overview"></dl>
+        <section class="settings-section" aria-labelledby="admin-channels-title">
+          <div class="admin-section-head"><h2 id="admin-channels-title">Channels</h2>
+            <label>Search channels<input id="admin-channel-search" type="search"></label></div>
+          <div id="admin-channels"></div>
+        </section>
+        <section class="settings-section" aria-labelledby="admin-users-title">
+          <div class="admin-section-head"><h2 id="admin-users-title">Users</h2>
+            <label>Search users<input id="admin-user-search" type="search"></label></div>
+          <div id="admin-users"></div>
+        </section>
+      </div>
+    </main>
+    {{COOKIE_NOTICE}}
+    <dialog class="action-dialog" id="admin-invite" aria-labelledby="admin-invite-title">
+      <header class="dialog-head"><h2 id="admin-invite-title">Channel invite link</h2>
+        <form method="dialog"><button class="btn" type="submit">Close</button></form></header>
+      <p id="admin-invite-status" role="status"></p>
+      <div class="share-copy" id="admin-invite-result" hidden>
+        <input id="admin-invite-url" aria-label="Invite URL" readonly>
+        <button type="button" class="btn" id="admin-copy-invite">Copy link</button>
+      </div>
+      <div class="collection-actions">
+        <button type="button" class="btn primary" id="admin-create-invite">Create invite link</button>
+        <button type="button" class="btn" id="admin-revoke-invite">Disable invite link</button>
+      </div>
+    </dialog>
+  </body>
+</html>

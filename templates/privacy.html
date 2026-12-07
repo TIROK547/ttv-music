@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en" data-theme="{{THEME}}">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Privacy Policy · {{SITE_NAME}}</title>
+    <link rel="icon" href="/static/icon.svg">
+    <link rel="stylesheet" href="/static/style.css?v={{V}}">
+  </head>
+  <body>
+    <main class="privacy-page">
+      <a href="/">← Back to {{SITE_NAME}}</a>
+      <header class="page-head">
+        <div><h1>Privacy Policy</h1><p>Updated <time datetime="{{POLICY_VERSION}}">{{POLICY_VERSION}}</time></p></div>
+      </header>
+      <p>{{SITE_NAME}} lets you listen to music from Telegram channels as a guest or with an account. This policy explains what the player stores, why it needs that information, and how to manage it.</p>
+
+      <section>
+        <h2>Cookies and browser storage</h2>
+        <p>Signing in sets the <code>ttv_session</code> cookie so the site can recognize your session on later visits. The cookie expires after 30 days or is removed when you sign out.</p>
+        <p>Your browser remembers settings, guest likes, follows, listening history, and whether you dismissed the cookie notice. It can also cache music, artwork, and lyrics for faster playback or offline access. The player uses this storage for its own features and uses no advertising cookies.</p>
+      </section>
+
+      <section>
+        <h2>Accounts and listening activity</h2>
+        <p>If you create an account, we store your username, a password hash, and any profile details or recovery email you add. We also store your account likes, follows, channel requests, notification preferences, and listening history so you can access them across devices.</p>
+        <p>Administrators can review account and channel activity, including listening time and estimated active time while you use the player. We also use request information, such as IP addresses, to limit abuse and manage traffic. Track like and channel follower counts are visible to people who can access that content.</p>
+      </section>
+
+      <section>
+        <h2>Services that help run the player</h2>
+        <p>The player runs on Vercel, stores account and catalog data in Supabase, and serves audio and artwork from object storage. Telegram supplies channel content. LRCLIB receives track details when the player looks up lyrics. If you request an email verification or password reset, Resend delivers that message.</p>
+        <p>Links to Telegram or other sites open services with their own privacy policies.</p>
+      </section>
+
+      <section>
+        <h2>Your choices</h2>
+        <p>You can keep listening as a guest, turn off channel notifications, or update your profile and recovery email. To delete your account and its associated data from the player, use <strong>Settings → Account → Delete account</strong>.</p>
+        <p>Use <strong>Settings → Storage</strong> to clear cached media. Clear this site’s data in your browser to remove local preferences, guest history, and the saved cookie notice choice.</p>
+        <p>For questions about your data, contact the <a href="https://github.com/TIROK547">project maintainer on GitHub</a>.</p>
+      </section>
+    </main>
+  </body>
+</html>

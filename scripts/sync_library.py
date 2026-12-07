@@ -522,17 +522,22 @@ class PrivateChannelMembershipRequired(Exception):
     pass
 
 
-async def resolve_private_invite(tg, db, channel, generation, invite):
+async def private_invite_entity(tg, invite):
     result = await tg(CheckChatInviteRequest(invite))
     if not isinstance(result, ChatInviteAlready) or not isinstance(result.chat, Channel) or not result.chat.broadcast:
         raise PrivateChannelMembershipRequired
+    return result.chat
+
+
+async def resolve_private_invite(tg, db, channel, generation, invite):
+    entity = await private_invite_entity(tg, invite)
     # Keep the Telegram ID after validation so the invite can expire or be revoked.
     cursor = await db.execute("""
         update music.channels
         set telegram_channel_id = %s, telegram_invite = null, title = coalesce(nullif(title, ''), %s)
         where id = %s and generation = %s and status = 'approved' and telegram_invite = %s
-        """, (result.chat.id, result.chat.title[:100], channel, generation, invite))
-    return result.chat if cursor.rowcount else None
+        """, (entity.id, entity.title[:100], channel, generation, invite))
+    return entity if cursor.rowcount else None
 
 
 async def sync_channels(tg, storage, channels, *, db=None):

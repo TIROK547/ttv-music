@@ -24,7 +24,10 @@ from pydantic import AnyHttpUrl
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
-from accounts import CHANNEL_ACCESS, INVITE_ONLY, RECOVERY, api, database, follow_state, limit, one, optional_user, rows, same_origin
+from accounts import (
+    CHANNEL_ACCESS, INVITE_ONLY, PRIVACY_POLICY_VERSION, RECOVERY, api, database, follow_state,
+    limit, one, optional_user, rows, same_origin,
+)
 from avatars import avatar_response
 from library import ChannelTrack, Library, PublishedTrack
 from lyrics import find_lyrics
@@ -69,10 +72,13 @@ FOOTER_TEXT = os.getenv("FOOTER_TEXT", "").strip()
 FOOTER_LINKS = os.getenv("FOOTER_LINKS", "")  # "Label|https://url,Label 2|https://url2"
 BASE = Path(__file__).resolve().parent
 PAGE = (BASE / "templates" / "index.html").read_text(encoding="utf-8")
+ADMIN_PAGE = (BASE / "templates" / "admin.html").read_text(encoding="utf-8")
+PRIVACY_PAGE = (BASE / "templates" / "privacy.html").read_text(encoding="utf-8")
+COOKIE_NOTICE = (BASE / "templates" / "cookie-notice.html").read_text(encoding="utf-8")
 ASSET_VERSION = hashlib.sha256(
-    PAGE.encode() + b"".join(
+    (PAGE + ADMIN_PAGE + PRIVACY_PAGE + COOKIE_NOTICE + PRIVACY_POLICY_VERSION).encode() + b"".join(
         (BASE / "static" / name).read_bytes()
-        for name in ("style.css", "app.js", "community.js", "sw.js", "icon.svg", "icon.png")
+        for name in ("style.css", "app.js", "community.js", "forms.js", "admin.js", "sw.js", "icon.svg", "icon.png")
     )
 ).hexdigest()[:12]
 MAX_USERS = max(0, int(os.getenv("MAX_USERS_PER_HOUR", "20")))
@@ -170,7 +176,7 @@ class UserLimit:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or not MAX_USERS or scope["path"] == COLLECT_PATH:
+        if scope["type"] != "http" or not MAX_USERS or scope["path"] in {COLLECT_PATH, "/privacy"}:
             return await self.app(scope, receive, send)
         h = dict(scope["headers"])
         peer = scope["client"][0] if scope.get("client") else ""
@@ -404,10 +410,20 @@ async def list_catalog(request: Request, response: Response):
     async with account_connection(request) as db:
         user = await optional_user(request, db)
         user_id = user["id"] if user else None
-        catalog = await rows(db, f"select {CHANNEL_COLUMNS} {VISIBLE_CHANNELS} order by c.tier, c.id", (user_id, user_id))
+        catalog = await rows(db, f"""
+            select {CHANNEL_COLUMNS},
+                (select count(*) from music.follows f where f.channel_id = c.id) as follower_count
+            {VISIBLE_CHANNELS} order by c.tier, c.id
+            """, (user_id, user_id))
         follows = await follow_state(db, user_id) if user_id else []
+        likes = {(row["channel_id"], row["track_id"]): row["count"] for row in await rows(db, """
+            select channel_id, track_id, count(*) from music.favorites
+            where channel_id = any(%s) group by channel_id, track_id
+            """, ([row["id"] for row in catalog],))}
     libraries = await load_catalog(request, catalog, response)
-    return {"channels": catalog, "tracks": [ChannelTrack.model_validate(track) for track in tracks_from(libraries)],
+    tracks = [ChannelTrack.model_validate(track | {"like_count": likes.get((track["channel"], track["id"]), 0)})
+              for track in tracks_from(libraries)]
+    return {"channels": catalog, "tracks": tracks,
             "listener": str(user_id) if user_id else None, "follows": follows}
 
 
@@ -528,6 +544,36 @@ async def download_all(request: Request, channel: str | None = None):
     return media_redirect(request, library.archive_url, download=True)
 
 
+def render_page(template):
+    return (template.replace("{{COOKIE_NOTICE}}", COOKIE_NOTICE)
+            .replace("{{THEME}}", DEFAULT_THEME)
+            .replace("{{V}}", ASSET_VERSION)
+            .replace("{{POLICY_VERSION}}", PRIVACY_POLICY_VERSION)
+            .replace("{{SITE_NAME}}", html.escape(SITE_NAME)))
+
+
+@app.get("/privacy", include_in_schema=False)
+async def privacy_page():
+    return HTMLResponse(render_page(PRIVACY_PAGE), headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/admin", include_in_schema=False)
+async def admin_page(request: Request):
+    status = 200
+    view = "guest"
+    if not DATABASE_URL:
+        status, view = 503, "unavailable"
+    else:
+        async with account_connection(request) as db:
+            user = await optional_user(request, db)
+        if user:
+            status, view = (200, "ready") if user["is_admin"] else (403, "denied")
+    page = render_page(ADMIN_PAGE).replace("{{ADMIN_VIEW}}", view)
+    return HTMLResponse(page, status_code=status, headers={
+        "Cache-Control": "no-store", "X-Robots-Tag": "noindex", "Referrer-Policy": "no-referrer",
+    })
+
+
 @app.get("/", include_in_schema=False)
 async def index(request: Request):
     channels = [] if DATABASE_URL else [
@@ -550,13 +596,9 @@ async def index(request: Request):
         "footerLinks": parse_links(FOOTER_LINKS),
         "accounts": bool(DATABASE_URL),
         "recovery": bool(DATABASE_URL and RECOVERY),
+        "privacyPolicyVersion": PRIVACY_POLICY_VERSION,
     }
-    page = (
-        PAGE.replace("{{SITE_NAME}}", html.escape(SITE_NAME))
-        .replace("{{THEME}}", DEFAULT_THEME)
-        .replace("{{V}}", ASSET_VERSION)
-        .replace("{{CONFIG}}", json.dumps(cfg).replace("<", "\\u003c"))
-    )
+    page = render_page(PAGE).replace("{{CONFIG}}", json.dumps(cfg).replace("<", "\\u003c"))
     return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
 
 
