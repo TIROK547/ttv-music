@@ -53,7 +53,7 @@
 :is([data-theme="dark"], [data-theme="light"]) .navigation a { font-weight: 550; }
 :is([data-theme="dark"], [data-theme="light"]) .navigation a[aria-current="page"] { background: var(--selected); color: var(--a); }
 :is([data-theme="dark"], [data-theme="light"]) .navigation a[aria-current="page"] span { color: inherit; }
-:is([data-theme="dark"], [data-theme="light"]) :is(.now-panel, .profile-charts section, .settings-section details) {
+:is([data-theme="dark"], [data-theme="light"]) :is(.now-panel, .profile-charts section) {
   background: var(--panel);
   border-color: var(--line);
 }
@@ -1715,7 +1715,7 @@ select option { background: var(--panel); color: var(--tx); }
 #explore-tabs a { min-height: 36px; }
 #explore-tabs a[aria-current="true"] { background: var(--selected); border-color: var(--line); }
 #library-channels { margin: -6px 0 14px; }
-#library-channel-summary { width: fit-content; padding: 8px; color: var(--dim); cursor: pointer; }
+#library-channel-summary { padding: 8px; color: var(--dim); cursor: pointer; }
 #library-channel-options { display: flex; flex-wrap: wrap; gap: 0 16px; }
 .rank { width: 1.5ch; text-align: center; color: var(--dim); font-variant-numeric: tabular-nums; flex: none; }
 
@@ -2099,15 +2099,36 @@ main:has(> #page-library:not([hidden])) {
 
 :root { scrollbar-color: color-mix(in srgb, var(--dim) 60%, var(--panel)) var(--panel); }
 .library-track-panel { scrollbar-width: thin; }
-summary {
-  color: var(--tx);
-  border-radius: var(--radius);
+details { position: relative; isolation: isolate; background: transparent; }
+summary { color: var(--tx); border-radius: var(--radius); list-style-position: inside; }
+details > summary::before {
+  content: "";
+  position: absolute;
+  inset: var(--summary-inset-block, 0) var(--summary-inset-inline, 0);
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
   background: color-mix(in srgb, var(--tx) 5%, transparent);
-  list-style-position: inside;
 }
+.account-content details, .admin-page details { --summary-inset-block: 8px; }
 summary::marker { color: var(--a); }
-summary:hover { color: var(--a); background: var(--selected); }
+summary:hover { color: var(--a); }
+details > summary:hover::before { background: var(--selected); }
 summary:focus-visible { outline-offset: 0; }
+
+@media (prefers-reduced-motion: no-preference) {
+  @supports (interpolate-size: allow-keywords) and selector(details::details-content) {
+    details { interpolate-size: allow-keywords; }
+    details::details-content {
+      block-size: 0;
+      overflow: clip;
+      overflow-clip-margin: 4px;
+      transition: block-size 240ms cubic-bezier(.22, .76, .28, 1.08),
+        content-visibility 240ms allow-discrete;
+    }
+    details[open]::details-content { block-size: auto; }
+  }
+}
 
 .channel-hero-actions :is(.follow-btn, .channel-notify) {
   min-height: 40px;
@@ -2136,8 +2157,7 @@ summary:focus-visible { outline-offset: 0; }
 .admin-section > h2 { margin-bottom: 12px; }
 .admin-section > p { margin-bottom: 12px; color: var(--dim); }
 .admin-section-head h2 { margin-bottom: 0; }
-.admin-section details { padding-inline: 10px; }
-.admin-section details[open] { background: var(--panel); }
+.admin-section details { --summary-inset-inline: 10px; padding-inline: 10px; }
 .admin-section details > summary { padding-block: 10px; }
 .admin-listening { margin: 18px 0; }
 .admin-listening .admin-metrics > div { background: var(--bg); }

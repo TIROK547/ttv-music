@@ -1363,7 +1363,7 @@ addEventListener("keydown", (e) => {
   }
   const k = e.key.toLowerCase();
   if (e.key === "Escape") return help(false);
-  if (e.code === "Space" && !e.target.matches("button,a")) {
+  if (e.code === "Space" && !e.target.matches("button,a,summary")) {
     e.preventDefault();
     toggle();
   } else if (k === "n") step(1);
