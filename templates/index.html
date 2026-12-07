@@ -111,10 +111,16 @@
               </select>
               <button class="btn" id="favf" aria-pressed="false"><span data-ic="heart"></span>Liked</button>
             </div>
-            <details id="library-channels" hidden>
-              <summary id="library-channel-summary">Channels</summary>
-              <div id="library-channel-options" role="group" aria-label="Channels included in your library"></div>
-            </details>
+            <ul class="expand-list" id="library-channels" hidden>
+              <li class="expand-row">
+                <button id="library-channel-toggle" class="expand-trigger" type="button" aria-expanded="false">Channels</button>
+                <div class="expand-panel" inert>
+                  <div class="expand-body">
+                    <div id="library-channel-options" role="group" aria-label="Channels included in your library"></div>
+                  </div>
+                </div>
+              </li>
+            </ul>
             <div class="library-track-panel" id="library-track-panel" role="region" aria-label="Scrollable track list" tabindex="0" hidden>
               <div class="track-head track-grid" aria-hidden="true">
                 <span>Title</span><span>Artist / Channel</span><span>Time</span>
@@ -237,11 +243,19 @@
               <dl class="profile-insights" id="profile-insights"></dl>
             </section>
           </div>
-          <details class="session-history">
-            <summary>Listening sessions</summary>
-            <p id="sessions-empty">Your sessions will appear here after you play music.</p>
-            <ul id="session-list"></ul>
-          </details>
+          <ul class="expand-list">
+            <li class="expand-row session-history">
+              <button class="expand-trigger" type="button" aria-expanded="false">Listening sessions</button>
+              <div class="expand-panel" inert>
+                <div class="expand-body">
+                  <div>
+                    <p id="sessions-empty">Your sessions will appear here after you play music.</p>
+                    <ul id="session-list"></ul>
+                  </div>
+                </div>
+              </div>
+            </li>
+          </ul>
           <div class="account-content" id="profile-controls" hidden></div>
         </section>
 
@@ -262,20 +276,26 @@
               <button data-th="light" aria-pressed="false"><i></i>Light</button>
               <button data-th="system" aria-pressed="false"><i></i>System</button>
             </div>
-            <details class="extra-themes">
-              <summary>Extra themes</summary>
-              <div class="seg" role="group" aria-label="Extra themes">
-              <button data-th="terminal" aria-pressed="false"><i></i>Terminal</button>
-              <button data-th="spotify" aria-pressed="false"><i></i>Spotify</button>
-              <button data-th="cyberpunk" aria-pressed="false"><i></i>Cyberpunk</button>
-              <button data-th="study" aria-pressed="false"><i></i>Study</button>
-              <button data-th="arcade" aria-pressed="false"><i></i>Arcade</button>
-              <button data-th="minecraft" aria-pressed="false"><i></i>Minecraft</button>
-              <button data-th="omarchy" aria-pressed="false"><i></i>Omarchy</button>
-              <button data-th="windows11" aria-pressed="false"><i></i>Windows 11</button>
-              <button data-th="vicecity" aria-pressed="false"><i></i>Vice City</button>
-              </div>
-            </details>
+            <ul class="expand-list">
+              <li class="expand-row extra-themes">
+                <button class="expand-trigger" type="button" aria-expanded="false">Extra themes</button>
+                <div class="expand-panel" inert>
+                  <div class="expand-body">
+                    <div class="seg" role="group" aria-label="Extra themes">
+                      <button data-th="terminal" aria-pressed="false"><i></i>Terminal</button>
+                      <button data-th="spotify" aria-pressed="false"><i></i>Spotify</button>
+                      <button data-th="cyberpunk" aria-pressed="false"><i></i>Cyberpunk</button>
+                      <button data-th="study" aria-pressed="false"><i></i>Study</button>
+                      <button data-th="arcade" aria-pressed="false"><i></i>Arcade</button>
+                      <button data-th="minecraft" aria-pressed="false"><i></i>Minecraft</button>
+                      <button data-th="omarchy" aria-pressed="false"><i></i>Omarchy</button>
+                      <button data-th="windows11" aria-pressed="false"><i></i>Windows 11</button>
+                      <button data-th="vicecity" aria-pressed="false"><i></i>Vice City</button>
+                    </div>
+                  </div>
+                </div>
+              </li>
+            </ul>
           </section>
           </div>
           <div data-settings-panel="playback" hidden>

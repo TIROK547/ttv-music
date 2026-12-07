@@ -137,3 +137,24 @@ function summarizeListening(sessions) {
   });
   return { tracks, artists, sources, total, streak, week };
 }
+
+
+function expandableRow(label, content, attributes = "") {
+  return `<li class="expand-row" ${attributes}>
+    <button class="expand-trigger" type="button" aria-expanded="false">${label}</button>
+    <div class="expand-panel" inert><div class="expand-body"><div>${content}</div></div></div>
+  </li>`;
+}
+
+function setExpanded(row, expanded) {
+  const button = row.firstElementChild;
+  if (expanded === (button.getAttribute("aria-expanded") === "true")) return;
+  button.setAttribute("aria-expanded", expanded);
+  button.nextElementSibling.inert = !expanded;
+  if (expanded) row.dispatchEvent(new Event("expand-row", { bubbles: true }));
+}
+
+document.addEventListener("click", ({ target }) => {
+  const button = target.closest(".expand-trigger");
+  if (button) setExpanded(button.parentElement, button.getAttribute("aria-expanded") === "false");
+});

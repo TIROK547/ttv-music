@@ -548,7 +548,7 @@ $(".channel-rail > a").onclick = () => selectSettings("playlist");
 $("#profile-channels").onclick = () => $("#channel-request").focus();
 $("#profile-edit").onclick = () => {
   const editor = $("#profile-editor");
-  editor.open = true;
+  setExpanded(editor, true);
   editor.querySelector("input").focus();
 };
 
@@ -659,12 +659,10 @@ function renderAccount() {
   controls.innerHTML = `
     <section class="settings-section">
       <p id="profile-edit-status" role="status"></p>
-      <details id="profile-editor"><summary>Edit profile</summary>
-        <form class="fields" data-account-action="profile">
+      <ul class="expand-list">${expandableRow("Edit profile", `<form class="fields" data-account-action="profile">
           <label>Display name<input name="display_name" value="${esc(account.display_name)}" maxlength="60" autocomplete="nickname"></label>${submit("Save display name")}
         </form>
-        <form class="fields avatar-fields" data-account-action="avatar">${avatarFields(account.avatar_revision, "Remove image")}</form>
-      </details>
+        <form class="fields avatar-fields" data-account-action="avatar">${avatarFields(account.avatar_revision, "Remove image")}</form>`, 'id="profile-editor"')}</ul>
     </section>
     <section class="settings-section"><h2>Your channels</h2>
       <p>Paste a public Telegram username or an invite link. Music from invite-only channels starts private. After approval, you can share a TTV Music invite with specific people or make the music public. Your Telegram invite stays private.</p>
@@ -680,12 +678,9 @@ function renderAccount() {
           ${item.status === "approved" ? `<button type="button" class="btn" data-manage-invite="${item.id}" aria-haspopup="dialog" aria-controls="channel-invite-dialog">Invite link</button>` : ""}
           <button type="button" class="btn" data-remove-channel="${item.id}">Remove</button>
         </div>
-        ${item.status === "approved" ? `<details class="channel-avatar-editor">
-          <summary>Channel image</summary>
-          <form class="fields avatar-fields" data-account-action="channel-avatar" data-channel="${item.id}">
+        ${item.status === "approved" ? `<ul class="expand-list">${expandableRow("Channel image", `<form class="fields avatar-fields" data-account-action="channel-avatar" data-channel="${item.id}">
             ${avatarFields(item.avatar_revision, "Use Telegram image")}
-          </form>
-        </details>` : ""}
+          </form>`)}</ul>` : ""}
         </li>`).join("")}</ul>
     </section>`;
 }
@@ -698,16 +693,11 @@ function renderAccountSettings() {
   }
   content.innerHTML = `
       <p>Signed in as <strong>@${esc(account.username)}</strong></p>
-      <details><summary>Change username</summary>
-        <form class="fields" data-account-action="username">${usernameField(account.username)}
-          ${passwordField("Current password")}${submit("Save username")}</form>
-      </details>
-      <details><summary>Change password</summary>
-        <form class="fields" data-account-action="password">${passwordField("Current password")}
-          ${passwordField("New password", "new_password", "new-password")}${submit("Save password")}</form>
-      </details>
-      <details><summary>Recovery email</summary>
-        <p>${account.email ? `Verified: ${esc(account.email)}` : "A verified email lets you reset your password."}</p>
+      <ul class="expand-list">${expandableRow("Change username", `<form class="fields" data-account-action="username">${usernameField(account.username)}
+          ${passwordField("Current password")}${submit("Save username")}</form>`)}
+      ${expandableRow("Change password", `<form class="fields" data-account-action="password">${passwordField("Current password")}
+          ${passwordField("New password", "new_password", "new-password")}${submit("Save password")}</form>`)}
+      ${expandableRow("Recovery email", `<p>${account.email ? `Verified: ${esc(account.email)}` : "A verified email lets you reset your password."}</p>
         ${account.pending_email ? `<p>Awaiting verification: ${esc(account.pending_email)}</p>` : ""}
         <form class="fields" data-account-action="email">
           <label>Recovery email<input type="email" name="email" autocomplete="email" value="${esc(account.pending_email || "")}"></label>
@@ -715,12 +705,9 @@ function renderAccountSettings() {
           <div class="collection-actions"><button class="btn primary" type="submit" value="verify">${CFG.recovery ? "Send verification link" : "Save email"}</button>
           ${account.email || account.pending_email ? '<button class="btn" type="submit" value="remove" formnovalidate>Remove email</button>' : ""}</div>
         </form>
-        ${CFG.recovery ? "" : "<p>Email verification is currently unavailable.</p>"}
-      </details>
-      <details><summary>Delete account</summary>
-         <p>This deletes your account, listening history, likes, blacklist, and all channels you own from TTV Music.</p>
-        <form class="fields" data-account-action="delete">${passwordField("Current password")}${submit("Permanently delete my account")}</form>
-      </details>
+        ${CFG.recovery ? "" : "<p>Email verification is currently unavailable.</p>"}`)}
+      ${expandableRow("Delete account", `<p>This deletes your account, listening history, likes, blacklist, and all channels you own from TTV Music.</p>
+        <form class="fields" data-account-action="delete">${passwordField("Current password")}${submit("Permanently delete my account")}</form>`)}</ul>
       <button class="btn" type="button" data-logout>Sign out</button>`;
 }
 
@@ -821,10 +808,10 @@ async function submitAccount(event) {
     } else if (inSettings) {
       renderAccountSettings();
       const saved = currentTarget.querySelector(`[data-account-action="${action}"]`);
-      const details = saved?.closest("details");
-      if (details) {
-        details.open = true;
-        if (!$("#page-settings").hidden) details.querySelector("summary").focus();
+      const row = saved?.closest(".expand-row");
+      if (row) {
+        setExpanded(row, true);
+        if (!$("#page-settings").hidden) row.querySelector(".expand-trigger").focus();
       }
       setStatus(status, message);
     } else {
@@ -838,11 +825,11 @@ async function submitAccount(event) {
       }
       if (["profile", "avatar", "channel-avatar"].includes(action) && notice) {
         const editor = (action === "channel-avatar"
-          ? $(`[data-account-action="channel-avatar"][data-channel="${form.dataset.channel}"]`)?.closest("details")
+          ? $(`[data-account-action="channel-avatar"][data-channel="${form.dataset.channel}"]`)?.closest(".expand-row")
           : $("#profile-editor"));
         if (editor) {
-          editor.open = true;
-          editor.querySelector("summary").focus();
+          setExpanded(editor, true);
+          editor.querySelector(".expand-trigger").focus();
         }
       }
       if (emailWarning) showFormError(emailWarning);

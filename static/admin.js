@@ -76,9 +76,9 @@ async function loadUserListening(row) {
           <span class="chart-value">${hours(entry.seconds)}</span><span class="chart-column" aria-hidden="true">
             <i style="--value:${entry.seconds / peak * 100}%"></i></span><span>${esc(day.format(entry.date))}</span></li>`).join("")}</ol></section>
       </div>
-      <details class="session-history"><summary>Listening sessions (latest ${sessions.length})</summary>
-        <ul>${sessions.map(([, session]) => `<li><strong>${stamp.format(session.started)}</strong>
-          <span>${number(Object.keys(session.tracks).length)} tracks · ${hours(session.seconds)}</span></li>`).join("")}</ul></details>`;
+      <ul class="expand-list session-history">${expandableRow(`Listening sessions (latest ${sessions.length})`, `<ul>${sessions.map(([, session]) =>
+        `<li><strong>${stamp.format(session.started)}</strong>
+          <span>${number(Object.keys(session.tracks).length)} tracks · ${hours(session.seconds)}</span></li>`).join("")}</ul>`)}</ul>`;
   } catch (error) {
     delete content.dataset.loaded;
     content.textContent = error.message;
@@ -112,9 +112,9 @@ function adminChannelForm(channel, users) {
       ${id ? `<button type="button" class="btn" data-admin-remove-channel="${id}">Remove</button>` : ""}</div></form>`;
 }
 
-function renderCheck(details, check) {
-  const button = details.querySelector("[data-admin-check]");
-  const result = details.querySelector(".data-check-result");
+function renderCheck(container, check) {
+  const button = container.querySelector("[data-admin-check]");
+  const result = container.querySelector(".data-check-result");
   const queued = check?.status === "queued";
   button.disabled = queued;
   button.textContent = queued ? "Checking…" : check ? "Check again" : "Check data";
@@ -145,7 +145,7 @@ async function renderAdmin(message = "") {
     const result = await requestApi("/admin");
     const { users } = result;
     channels = result.channels;
-    const opened = new Set([...adminPage.querySelectorAll("details[open]")].map((row) => row.id));
+    const opened = new Set([...adminPage.querySelectorAll('.expand-row[id]:has(> [aria-expanded="true"])')].map((row) => row.id));
     const names = new Map(users.map((user) => [user.id, `@${user.username}`]));
     const sum = (items, key) => items.reduce((total, item) => total + item[key], 0);
     $("#admin-overview").innerHTML = [
@@ -155,18 +155,16 @@ async function renderAdmin(message = "") {
       metric("Channels awaiting review", number(channels.filter((channel) => channel.status === "pending").length)),
       metric("Tracks ready", number(sum(channels, "ready"))),
     ].join("");
-    $("#admin-channels").innerHTML = `<details id="admin-add"><summary>Add a channel</summary>${adminChannelForm({}, users)}</details>`
+    $("#admin-channels").innerHTML = expandableRow("Add a channel", adminChannelForm({}, users), 'id="admin-add"')
       + channels.map((channel) => {
         const name = channelName(channel);
         const owner = names.get(channel.owner_id) || "Site-owned";
         const requester = names.get(channel.requested_by);
         const state = channel.status === "pending" ? "Awaiting review" : channel.status;
-        return `<details data-admin-channel-row id="admin-channel-${channel.id}" data-search="${esc([name, owner, requester, state].join(" "))}">
-          <summary><span class="admin-row-label">
+        return expandableRow(`<span class="admin-row-label">
             ${adminAvatar(name, channel.has_avatar ? `/api/admin/channels/${channel.id}/avatar` : "")}
             <span><strong dir="auto">${esc(name)}</strong><small>${state} · ${esc(owner)} · ${number(channel.followers)} followers</small></span>
-          </span></summary>
-          <div class="admin-check"><button type="button" class="btn" data-admin-check="${channel.id}">Check data</button>
+          </span>`, `<div class="admin-check"><button type="button" class="btn" data-admin-check="${channel.id}">Check data</button>
             <p class="data-check-result" role="status"></p></div>
           <dl class="admin-metrics">
             ${metric("Imported library", libraryStats(channel))}
@@ -175,14 +173,13 @@ async function renderAdmin(message = "") {
             ${metric("Track likes", number(channel.likes))}
             ${requester ? metric("Requested by", requester) : ""}
           </dl>
-          ${adminChannelForm(channel, users)}</details>`;
+          ${adminChannelForm(channel, users)}`,
+          `data-admin-channel-row id="admin-channel-${channel.id}" data-search="${esc([name, owner, requester, state].join(" "))}"`);
       }).join("");
-    $("#admin-users").innerHTML = users.map((user) => `<details data-admin-user-row="${user.id}" id="admin-user-${user.id}" data-search="${esc(user.username + " " + user.display_name)}">
-      <summary><span class="admin-row-label">
+    $("#admin-users").innerHTML = users.map((user) => expandableRow(`<span class="admin-row-label">
         ${adminAvatar(user.display_name || user.username, user.avatar_revision ? `/api/admin/users/${user.id}/avatar?v=${user.avatar_revision}` : "")}
         <span><strong dir="auto">${esc(user.display_name || "@" + user.username)}</strong><small>${user.display_name ? `@${user.username} · ` : ""}${user.is_admin ? "Admin · " : ""}${hours(user.listening_seconds)} listened · ${hours(user.active_seconds)} active on site</small></span>
-      </span></summary>
-      <dl class="admin-metrics">
+      </span>`, `<dl class="admin-metrics">
         ${metric("Last active on site", user.last_active_at ? stamp.format(new Date(user.last_active_at)) : "No recorded activity")}
         ${metric("Joined", stamp.format(new Date(user.created_at)))}
         ${metric("Listening sessions", number(user.sessions))}
@@ -193,9 +190,13 @@ async function renderAdmin(message = "") {
       </dl>
       <div class="admin-listening" aria-live="polite"></div>
       <form class="fields" data-admin-user="${user.id}"><label>Display name<input name="display_name" value="${esc(user.display_name)}" maxlength="60"></label>
-        <div class="collection-actions">${submit("Save user")}${user.is_admin ? "" : `<button type="button" class="btn" data-admin-remove-user="${user.id}">Delete user and channels</button>`}</div></form></details>`).join("");
+        <div class="collection-actions">${submit("Save user")}${user.is_admin ? "" : `<button type="button" class="btn" data-admin-remove-user="${user.id}">Delete user and channels</button>`}</div></form>`,
+      `data-admin-user-row="${user.id}" id="admin-user-${user.id}" data-search="${esc(user.username + " " + user.display_name)}"`)).join("");
     for (const channel of channels) renderCheck($(`#admin-channel-${channel.id}`), channel.data_check);
-    for (const row of adminPage.querySelectorAll("details")) row.open = opened.has(row.id);
+    for (const id of opened) {
+      const row = document.getElementById(id);
+      if (row) setExpanded(row, true);
+    }
     filterDashboard();
     setStatus(adminStatus, message);
   } catch (error) {
@@ -315,9 +316,9 @@ if (view === "ready") {
   $("#admin-panel").hidden = $("#admin-actions").hidden = false;
   addEventListener("hashchange", selectAdminSection);
   selectAdminSection();
-  $("#admin-users").addEventListener("toggle", ({ target }) => {
-    if (target.open && target.hasAttribute("data-admin-user-row")) void loadUserListening(target);
-  }, true);
+  $("#admin-users").addEventListener("expand-row", ({ target }) => {
+    if (target.hasAttribute("data-admin-user-row")) void loadUserListening(target);
+  });
   void renderAdmin();
   void requestApi("/admin/channel-check").then(showExternalCheck).catch((error) =>
     formError("#admin-external-check .data-check-result", error.message));
@@ -335,7 +336,7 @@ if (view === "ready") {
         const id = button.dataset.adminCheck;
         try {
           const check = await requestApi(`/admin/channels/${id}/check`, "GET", undefined, { poll: true });
-          if (button.isConnected) renderCheck(button.closest("details"), check);
+          if (button.isConnected) renderCheck(button.closest(".expand-row"), check);
         } catch { /* Retry on the next poll. */ }
       }));
     } finally {

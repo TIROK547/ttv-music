@@ -1363,7 +1363,7 @@ addEventListener("keydown", (e) => {
   }
   const k = e.key.toLowerCase();
   if (e.key === "Escape") return help(false);
-  if (e.code === "Space" && !e.target.matches("button,a,summary")) {
+  if (e.code === "Space" && !e.target.matches("button,a")) {
     e.preventDefault();
     toggle();
   } else if (k === "n") step(1);
@@ -1826,7 +1826,7 @@ function syncChannelOptions() {
     input.disabled = Boolean(pending);
   }
   const total = $("#library-channel-options").children.length;
-  $("#library-channel-summary").textContent = `Channels · ${activeChannels().length} of ${total}`;
+  $("#library-channel-toggle").textContent = `Channels · ${activeChannels().length} of ${total}`;
 }
 
 const channelIdentity = (item) => item.invite_only ? "Private Telegram channel" : "@" + item.id;
