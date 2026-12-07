@@ -773,9 +773,13 @@ async def top_played(response: Response, db: DB, period: Literal["all", "week"] 
 
 @api.get("/listening")
 async def listening_history(user: User, db: DB):
+    return await user_listening_history(db, user["id"])
+
+
+async def user_listening_history(db, user_id):
     history = await rows(db, """
         select session_id, activity from music.listening where user_id = %s order by started desc, session_id limit 200
-        """, (user["id"],))
+        """, (user_id,))
     return [[row["session_id"], row["activity"]] for row in history]
 
 
@@ -851,6 +855,36 @@ async def admin_data(_admin: Admin, db: DB):
 
 
 CHECK_COLUMNS = "channel_id, status, tracks, seconds, bytes, missing_duration, error, updated_at"
+
+
+@api.get("/admin/channel-check")
+async def external_channel_data_check(admin: Admin, db: DB):
+    return await one(db, f"""
+        select {CHECK_COLUMNS}, source_id from music.channel_checks where external_owner = %s
+        """, (admin["id"],))
+
+
+@api.post("/admin/channel-check", status_code=202)
+async def queue_external_channel_check(body: ChannelRequest, admin: Admin, db: DB):
+    check = await one(db, f"""
+        insert into music.channel_checks as ch (external_owner, source_id, source_invite)
+        values (%s, %s, %s)
+        on conflict (external_owner) do update set job_id = excluded.job_id, offset_id = 0, tracks = 0,
+            seconds = 0, bytes = 0, missing_duration = 0, updated_at = now(), status = 'queued',
+            error = null, source_id = excluded.source_id, source_invite = excluded.source_invite
+        where ch.status <> 'queued'
+        returning {CHECK_COLUMNS}, source_id
+        """, (admin["id"], body.id, body.invite))
+    if not check:
+        raise HTTPException(409, "Wait for your current Telegram check to finish.")
+    return check
+
+
+@api.get("/admin/users/{user_id}/listening")
+async def admin_user_listening(user_id: UUID, _admin: Admin, db: DB):
+    if not await one(db, "select id from music.users where id = %s", (user_id,)):
+        raise HTTPException(404, "User not found.")
+    return await user_listening_history(db, user_id)
 
 
 @api.get("/admin/channels/{channel}/check")

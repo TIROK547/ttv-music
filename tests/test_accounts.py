@@ -233,6 +233,32 @@ class AccountsTest(unittest.TestCase):
         self.assertEqual((fan_row["active_seconds"], fan_row["listening_seconds"]), (15, 27))
         row = next(item for item in data["channels"] if item["id"] == self.channel)
         self.assertEqual((row["tracks"], row["followers"], row["listening_seconds"]), (2, 1, 27))
+        history_path = f"/api/admin/users/{fan}/listening"
+        self.assertEqual(self.request("GET", history_path, 200).json()[0][1]["seconds"], 27)
+        preflight = "/api/admin/channel-check"
+        self.assertIsNone(self.request("GET", preflight, 200).json())
+        self.request("POST", preflight, 202, {"invite": "ReadOnlyInvite"})
+        self.request("POST", preflight, 409, {"id": "future_channel"})
+
+        async def scan_external():
+            async with await psycopg.AsyncConnection.connect(TEST_DB, autocommit=True, row_factory=dict_row) as db:
+                check = await collect.one(db, """
+                    select source_id as id, source_invite as telegram_invite, null as telegram_channel_id,
+                        job_id, offset_id from music.channel_checks where external_owner = %s
+                    """, (admin,))
+                await collect.check_channel_data(tg, db, check)
+
+        self.client.portal.call(scan_external)
+        result = self.request("GET", preflight, 200).json()
+        self.assertEqual((result["status"], result["tracks"], result["seconds"], result["bytes"]),
+                         ("complete", 2, 30, 10))
+        self.assertIsNone(result["channel_id"])
+        self.assertIsNone(self.db.execute("select source_invite from music.channel_checks where external_owner = %s",
+                                         (admin,)).fetchone()[0])
+        self.request("POST", preflight, 202, {"id": "future_channel"})
+        self.as_user(fan_token)
+        self.request("GET", history_path, 403)
+        self.request("GET", preflight, 403)
 
     def test_change_username_keeps_account_and_requires_current_password(self):
         owner, owner_token = self.sign_up("owner")

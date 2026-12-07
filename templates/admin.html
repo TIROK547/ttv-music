@@ -29,17 +29,35 @@
         </div>
         <button class="btn primary" type="submit">Sign in</button>
       </form>
-      <div id="admin-panel" hidden>
-        <dl class="admin-metrics" id="admin-overview"></dl>
-        <section class="settings-section" aria-labelledby="admin-channels-title">
+      <div id="admin-panel" class="admin-dashboard" hidden>
+        <nav class="admin-nav" aria-label="Administration">
+          <a href="#overview" aria-current="page">Overview</a>
+          <a href="#channels">Channels</a>
+          <a href="#users">Users</a>
+          <a href="#telegram-checks">Telegram checks</a>
+        </nav>
+        <section class="admin-section" id="admin-tab-overview" aria-labelledby="admin-overview-title">
+          <h2 id="admin-overview-title">Overview</h2>
+          <dl class="admin-metrics" id="admin-overview"></dl>
+        </section>
+        <section class="admin-section" id="admin-tab-channels" aria-labelledby="admin-channels-title" hidden>
           <div class="admin-section-head"><h2 id="admin-channels-title">Channels</h2>
             <label>Search channels<input id="admin-channel-search" type="search"></label></div>
           <div id="admin-channels"></div>
         </section>
-        <section class="settings-section" aria-labelledby="admin-users-title">
+        <section class="admin-section" id="admin-tab-users" aria-labelledby="admin-users-title" hidden>
           <div class="admin-section-head"><h2 id="admin-users-title">Users</h2>
             <label>Search users<input id="admin-user-search" type="search"></label></div>
           <div id="admin-users"></div>
+        </section>
+        <section class="admin-section" id="admin-tab-telegram-checks" aria-labelledby="admin-telegram-title" hidden>
+          <h2 id="admin-telegram-title">Telegram checks</h2>
+          <p>Check track count, duration and size before adding a channel.</p>
+          <form class="fields" id="admin-external-check">
+            <label>Telegram username or invite link<input name="channel" required maxlength="130"></label>
+            <button type="submit" class="btn primary" data-admin-check>Check data</button>
+            <p class="data-check-result" role="status"></p>
+          </form>
         </section>
       </div>
     </main>

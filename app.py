@@ -412,6 +412,7 @@ async def list_catalog(request: Request, response: Response):
         user_id = user["id"] if user else None
         catalog = await rows(db, f"""
             select {CHANNEL_COLUMNS},
+                c.telegram_channel_id::text as telegram_channel_id,
                 (select count(*) from music.follows f where f.channel_id = c.id) as follower_count
             {VISIBLE_CHANNELS} order by c.tier, c.id
             """, (user_id, user_id))

@@ -1960,6 +1960,14 @@ function openTrackMenu(track, opener) {
   $("#track-menu-title").textContent = track.title;
   $("#track-download").href = mediaUrl("download", track.id);
   $("#track-download").hidden = track.ready === false;
+  const channel = channelInfo.get(track.channel);
+  const target = channel?.invite_only ? /^\d+$/.test(channel.telegram_channel_id || "") && `c/${channel.telegram_channel_id}`
+    : /^[a-z0-9_]+$/.test(track.channel) && track.channel;
+  const message = track.id.split(":").at(-1);
+  const telegram = $("#track-telegram");
+  telegram.hidden = !target || !/^\d+$/.test(message);
+  if (!telegram.hidden) telegram.href = `https://t.me/${target}/${message}`;
+  else telegram.removeAttribute("href");
   $("#queue-next-label").textContent = queuedNext === track.id ? "Remove from next" : "Play next";
   trackMenu.showModal();
   menuAnchor = opener;
@@ -1981,7 +1989,7 @@ addEventListener("resize", positionTrackMenu);
 new ResizeObserver(positionTrackMenu).observe(trackMenu);
 
 trackMenu.onclick = (event) => {
-  if (event.target === trackMenu || event.target.closest("#track-download")) trackMenu.close();
+  if (event.target === trackMenu || event.target.closest("#track-download, #track-telegram")) trackMenu.close();
 };
 $("#queue-next").onclick = () => {
   queuedNext = queuedNext === menuTrack.id ? null : menuTrack.id;
@@ -2171,7 +2179,6 @@ let listening = LS.get(sessionKey, newListening());
 let accountHistory = [];
 let sample = null, playCounted = false, dirty = false, lastSave = 0, lastProfileRender = 0;
 let pendingListeningSave;
-const dayKey = (date) => [date.getFullYear(), date.getMonth() + 1, date.getDate()].join("-");
 
 function clearPlayer() {
   cancelTrackWait();
@@ -2313,40 +2320,11 @@ function listeningSessions() {
 function renderProfile() {
   lastProfileRender = performance.now();
   const sessions = listeningSessions();
-  const days = new Map(), tracks = new Map(), artists = new Map(), sources = new Map();
-  let total = 0;
-  for (const [, session] of sessions) {
-    total += session.seconds;
-    for (const [day, seconds] of Object.entries(session.days)) {
-      days.set(day, (days.get(day) || 0) + seconds);
-    }
-    for (const [id, track] of Object.entries(session.tracks)) {
-      if (!tracks.has(id)) tracks.set(id, { ...track, id, seconds: 0, plays: 0 });
-      const item = tracks.get(id);
-      item.seconds += track.seconds;
-      item.plays += track.plays;
-      item.last_played = Math.max(item.last_played || 0, track.last_played || session.started);
-      if (track.artist) artists.set(track.artist, (artists.get(track.artist) || 0) + track.seconds);
-      const channel = id.split(":")[0];
-      if (id.includes(":")) sources.set(channel, (sources.get(channel) || 0) + track.seconds);
-    }
-  }
+  const { tracks, artists, sources, total, streak, week } = summarizeListening(sessions);
   $("#session-time").textContent = fmt(listening.seconds);
   $("#total-time").textContent = fmt(total);
   $("#total-tracks").textContent = [...tracks.values()].reduce((plays, track) => plays + track.plays, 0).toLocaleString();
-  const today = new Date();
-  const streakDay = new Date(today);
-  if (!days.get(dayKey(streakDay))) streakDay.setDate(streakDay.getDate() - 1);
-  let streak = 0;
-  while (days.get(dayKey(streakDay))) {
-    streak++;
-    streakDay.setDate(streakDay.getDate() - 1);
-  }
   $("#listening-streak").textContent = `${streak} ${streak === 1 ? "day" : "days"}`;
-  const week = Array.from({ length: 7 }, (_, index) => {
-    const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6 + index);
-    return { date, seconds: days.get(dayKey(date)) || 0 };
-  });
   const peak = Math.max(1, ...week.map((day) => day.seconds));
   const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
   const fullDay = new Intl.DateTimeFormat(undefined, { dateStyle: "long" });

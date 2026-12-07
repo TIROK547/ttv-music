@@ -101,3 +101,39 @@ if (cookieNotice) {
     cookieNotice.dispatchEvent(new Event("dismiss"));
   };
 }
+
+const dayKey = (date) => [date.getFullYear(), date.getMonth() + 1, date.getDate()].join("-");
+
+function summarizeListening(sessions) {
+  const days = new Map(), tracks = new Map(), artists = new Map(), sources = new Map();
+  let total = 0;
+  for (const [, session] of sessions) {
+    total += session.seconds;
+    for (const [day, seconds] of Object.entries(session.days)) {
+      days.set(day, (days.get(day) || 0) + seconds);
+    }
+    for (const [id, track] of Object.entries(session.tracks)) {
+      if (!tracks.has(id)) tracks.set(id, { ...track, id, seconds: 0, plays: 0 });
+      const item = tracks.get(id);
+      item.seconds += track.seconds;
+      item.plays += track.plays;
+      item.last_played = Math.max(item.last_played || 0, track.last_played || session.started);
+      if (track.artist) artists.set(track.artist, (artists.get(track.artist) || 0) + track.seconds);
+      const channel = id.split(":")[0];
+      if (id.includes(":")) sources.set(channel, (sources.get(channel) || 0) + track.seconds);
+    }
+  }
+  const today = new Date();
+  const streakDay = new Date(today);
+  if (!days.get(dayKey(streakDay))) streakDay.setDate(streakDay.getDate() - 1);
+  let streak = 0;
+  while (days.get(dayKey(streakDay))) {
+    streak++;
+    streakDay.setDate(streakDay.getDate() - 1);
+  }
+  const week = Array.from({ length: 7 }, (_, index) => {
+    const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6 + index);
+    return { date, seconds: days.get(dayKey(date)) || 0 };
+  });
+  return { tracks, artists, sources, total, streak, week };
+}

@@ -92,16 +92,17 @@ async def check_channel_data(tg, db, check):
                    if isinstance(error, PrivateChannelMembershipRequired)
                    else "Could not read the Telegram channel. Check its link and sync account, then retry.")
         await db.execute("""
-            update music.channel_checks set status = 'failed', error = %s, updated_at = now()
-            where channel_id = %s and job_id = %s
-            """, (message, check["id"], check["job_id"]))
+            update music.channel_checks set status = 'failed', source_invite = null, error = %s, updated_at = now()
+            where job_id = %s
+            """, (message, check["job_id"]))
         return
+    more = posts == CHECK_PAGE
     await db.execute("""
         update music.channel_checks set status = %s, offset_id = %s, tracks = tracks + %s,
-            seconds = seconds + %s, bytes = bytes + %s, missing_duration = missing_duration + %s, updated_at = now()
-        where channel_id = %s and job_id = %s
-        """, ("queued" if posts == CHECK_PAGE else "complete", offset, tracks, seconds, size, missing,
-              check["id"], check["job_id"]))
+            seconds = seconds + %s, bytes = bytes + %s, missing_duration = missing_duration + %s, updated_at = now(),
+            source_invite = case when %s then source_invite end
+        where job_id = %s
+        """, ("queued" if more else "complete", offset, tracks, seconds, size, missing, more, check["job_id"]))
 
 
 async def seed_import(db, storage, channel, prefix):
@@ -343,9 +344,10 @@ async def collect_once(*, serverless=True):
             select 1 from music.import_tracks t join music.channels c using (generation)
             where c.status = 'approved' and t.data->>'audio_url' is null and t.retry_at <= now() limit 1
             """)
-        check = await one(db, f"""
-            select {CHANNEL_FIELDS}, ch.job_id, ch.offset_id
-            from music.channel_checks ch join music.channels c on c.id = ch.channel_id
+        check = await one(db, """
+            select coalesce(c.id, ch.source_id) as id, c.telegram_channel_id,
+                coalesce(c.telegram_invite, ch.source_invite) as telegram_invite, ch.job_id, ch.offset_id
+            from music.channel_checks ch left join music.channels c on c.id = ch.channel_id
             where ch.status = 'queued' order by ch.updated_at, ch.channel_id limit 1
             """)
         transferred = 0
@@ -362,9 +364,10 @@ async def collect_once(*, serverless=True):
                         if check:
                             await db.execute("""
                                 update music.channel_checks
-                                set status = 'failed', error = 'The Telegram sync account needs to sign in again.', updated_at = now()
-                                where channel_id = %s and job_id = %s
-                                """, (check["id"], check["job_id"]))
+                                set status = 'failed', source_invite = null,
+                                    error = 'The Telegram sync account needs to sign in again.', updated_at = now()
+                                where job_id = %s
+                                """, (check["job_id"],))
                         raise RuntimeError("Telegram session is unauthorized")
                     if check:
                         await check_channel_data(tg, db, check)

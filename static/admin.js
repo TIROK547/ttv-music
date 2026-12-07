@@ -23,6 +23,69 @@ const channelName = (channel) => channel.name || (channel.invite_only ? "Private
 const metric = (label, value) => `<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`;
 const libraryStats = (entry) => `${number(entry.tracks)} ${entry.tracks === 1 ? "track" : "tracks"} / ${hours(entry.seconds)} / ${bytes(entry.bytes)}`;
 
+const checkForm = $("#admin-external-check");
+const sectionLinks = [...document.querySelectorAll(".admin-nav a")];
+let externalChecking = false;
+
+function selectAdminSection() {
+  const section = sectionLinks.some((link) => link.hash === location.hash) ? location.hash : "#overview";
+  for (const link of sectionLinks) {
+    const active = link.hash === section;
+    if (active) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+    $(`#admin-tab-${link.hash.slice(1)}`).hidden = !active;
+  }
+}
+
+function showExternalCheck(check) {
+  externalChecking = check?.status === "queued";
+  renderCheck(checkForm, check);
+  checkForm.elements.channel.disabled = externalChecking;
+  if (check?.source_id && !checkForm.elements.channel.value) checkForm.elements.channel.value = check.source_id;
+}
+
+async function loadUserListening(row) {
+  const content = row.querySelector(".admin-listening");
+  if (content.dataset.loaded) return;
+  content.dataset.loaded = "true";
+  content.classList.remove("form-error");
+  content.textContent = "Loading listening history…";
+  try {
+    const sessions = await requestApi(`/admin/users/${row.dataset.adminUserRow}/listening`);
+    if (!sessions.length) {
+      content.textContent = "No listening history yet.";
+      return;
+    }
+    const { tracks, artists, sources, streak, week } = summarizeListening(sessions);
+    const sorted = [...tracks.values()];
+    const most = (items) => [...items].sort((a, b) => b[1] - a[1])[0]?.[0];
+    const channel = channels.find((item) => item.id === most(sources));
+    const plays = sorted.reduce((total, track) => total + track.plays, 0);
+    const day = new Intl.DateTimeFormat(undefined, { weekday: "short" });
+    const date = new Intl.DateTimeFormat(undefined, { dateStyle: "long" });
+    const peak = Math.max(1, ...week.map((entry) => entry.seconds));
+    const trackList = (items) => items.slice(0, 5).map((track) => `<li><strong dir="auto">${esc(track.title)}</strong>
+      <small dir="auto">${esc(track.artist || "Unknown artist")} · ${hours(track.seconds)} · ${number(track.plays)} plays</small></li>`).join("");
+    content.innerHTML = `<dl class="admin-metrics">
+      ${metric("Track plays", number(plays))}${metric("Listening streak", `${streak} ${streak === 1 ? "day" : "days"}`)}
+      ${metric("Top artist", most(artists) || "—")}${metric("Top channel", channel ? channelName(channel) : "—")}</dl>
+      <div class="admin-listening-grid">
+        <section><h3>Recently played</h3><ul>${trackList(sorted.slice().sort((a, b) => b.last_played - a.last_played))}</ul></section>
+        <section><h3>Most listened</h3><ul>${trackList(sorted.sort((a, b) => b.seconds - a.seconds))}</ul></section>
+        <section><h3>Last 7 days</h3><ol class="week-chart">${week.map((entry) => `<li title="${esc(date.format(entry.date))}">
+          <span class="chart-value">${hours(entry.seconds)}</span><span class="chart-column" aria-hidden="true">
+            <i style="--value:${entry.seconds / peak * 100}%"></i></span><span>${esc(day.format(entry.date))}</span></li>`).join("")}</ol></section>
+      </div>
+      <details class="session-history"><summary>Listening sessions (latest ${sessions.length})</summary>
+        <ul>${sessions.map(([, session]) => `<li><strong>${stamp.format(session.started)}</strong>
+          <span>${number(Object.keys(session.tracks).length)} tracks · ${hours(session.seconds)}</span></li>`).join("")}</ul></details>`;
+  } catch (error) {
+    delete content.dataset.loaded;
+    content.textContent = error.message;
+    content.classList.add("form-error");
+  }
+}
+
 function adminChannelForm(channel, users) {
   const { id = "", title = "", status = "approved", tier = "normal", visibility = "public", owner_id: owner = null,
     invite_only: inviteOnly, telegram_invite: invite } = channel;
@@ -105,7 +168,7 @@ async function renderAdmin(message = "") {
           </dl>
           ${adminChannelForm(channel, users)}</details>`;
       }).join("");
-    $("#admin-users").innerHTML = users.map((user) => `<details data-admin-user-row id="admin-user-${user.id}" data-search="${esc(user.username + " " + user.display_name)}">
+    $("#admin-users").innerHTML = users.map((user) => `<details data-admin-user-row="${user.id}" id="admin-user-${user.id}" data-search="${esc(user.username + " " + user.display_name)}">
       <summary><strong>@${user.username}${user.is_admin ? " · Admin" : ""}</strong><small>${hours(user.listening_seconds)} listened · ${hours(user.active_seconds)} active on site</small></summary>
       <dl class="admin-metrics">
         ${metric("Last active on site", user.last_active_at ? stamp.format(new Date(user.last_active_at)) : "No recorded activity")}
@@ -116,6 +179,7 @@ async function renderAdmin(message = "") {
         ${metric("Channels followed", number(user.follows))}
         ${metric("Track likes", number(user.likes))}
       </dl>
+      <div class="admin-listening" aria-live="polite"></div>
       <form class="fields" data-admin-user="${user.id}"><label>Display name<input name="display_name" value="${esc(user.display_name)}" maxlength="60"></label>
         <div class="collection-actions">${submit("Save user")}${user.is_admin ? "" : `<button type="button" class="btn" data-admin-remove-user="${user.id}">Delete user and channels</button>`}</div></form></details>`).join("");
     for (const channel of channels) renderCheck($(`#admin-channel-${channel.id}`), channel.data_check);
@@ -143,6 +207,12 @@ adminPage.onsubmit = async (event) => {
       location.reload();
       return;
     }
+    if (form === checkForm) {
+      const check = await requestApi("/admin/channel-check", "POST", parseChannel(fields.channel, true));
+      form.elements.channel.value = check.source_id ? `@${check.source_id}` : "";
+      showExternalCheck(check);
+      return;
+    }
     if (form.dataset.adminUser) {
       await requestApi(`/admin/users/${form.dataset.adminUser}`, "PUT", fields);
     } else {
@@ -154,12 +224,12 @@ adminPage.onsubmit = async (event) => {
   } catch (error) {
     formError(adminStatus, error.message);
   } finally {
-    button.disabled = false;
+    button.disabled = form === checkForm && externalChecking;
   }
 };
 
 adminPage.onclick = async ({ target }) => {
-  const button = target.closest("[data-admin-remove-channel], [data-admin-remove-user], [data-manage-invite], [data-admin-check]");
+  const button = target.closest("[data-admin-remove-channel], [data-admin-remove-user], [data-manage-invite], button[data-admin-check][type=button]");
   if (!button) return;
   const { adminRemoveChannel: channel, adminRemoveUser: user, manageInvite, adminCheck } = button.dataset;
   if (manageInvite) {
@@ -231,13 +301,25 @@ $("#admin-logout").onclick = async () => {
 const view = document.body.dataset.view;
 if (view === "ready") {
   $("#admin-panel").hidden = $("#admin-actions").hidden = false;
+  addEventListener("hashchange", selectAdminSection);
+  selectAdminSection();
+  $("#admin-users").addEventListener("toggle", ({ target }) => {
+    if (target.open && target.hasAttribute("data-admin-user-row")) void loadUserListening(target);
+  }, true);
   void renderAdmin();
+  void requestApi("/admin/channel-check").then(showExternalCheck).catch((error) =>
+    formError("#admin-external-check .data-check-result", error.message));
   let checking = false;
   setInterval(async () => {
     if (checking || document.hidden) return;
     checking = true;
     try {
-      await Promise.all([...adminPage.querySelectorAll("[data-admin-check]:disabled")].map(async (button) => {
+      if (externalChecking) {
+        try {
+          showExternalCheck(await requestApi("/admin/channel-check", "GET", undefined, { poll: true }));
+        } catch { /* Retry on the next poll. */ }
+      }
+      await Promise.all([...adminPage.querySelectorAll("button[data-admin-check][type=button]:disabled")].map(async (button) => {
         const id = button.dataset.adminCheck;
         try {
           const check = await requestApi(`/admin/channels/${id}/check`, "GET", undefined, { poll: true });
