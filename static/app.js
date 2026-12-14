@@ -125,6 +125,7 @@ const S = {
 let legacyChannel = CFG.legacyChannel;
 const channels = new Map(CFG.channels.map(({ id, title }) => [id, title]));
 const channelInfo = new Map(CFG.channels.map((channel) => [channel.id, channel]));
+const playlistFilters = new Map();
 let account = null, playlistChannel = null, playlistTracks = null;
 let guestFollows = LS.get("follows", null);
 let follows = new Map();
@@ -143,9 +144,18 @@ const artistKey = (artist) => blacklistText(artist.normalize("NFKC").toLowerCase
 const isBlacklisted = (track) => blacklist.track.has(track.id) || blacklist.artist.has(track.artistKey);
 const knownDurations = LS.get("durations", {});
 const activeChannels = () => [...follows].filter(([id, selected]) => selected && channels.has(id)).map(([id]) => id);
+// Do not re-sort a large playlist on every audio timeupdate during preloading.
+let channelQueue;
+function queuedChannelTracks() {
+  const filters = playlistFilters.get(playlistChannel);
+  if (channelQueue?.id !== playlistChannel || channelQueue.filters !== filters) {
+    channelQueue = { id: playlistChannel, filters, tracks: filterTracks(channelTracks(playlistChannel), filters) };
+  }
+  return channelQueue.tracks;
+}
 const queueTracks = () => (
   playlistTracks ? playlistTracks.map(byId) :
-    playlistChannel ? T.filter((track) => track.channel === playlistChannel) : V
+    playlistChannel ? queuedChannelTracks() : V
 ).filter((track) => track && track.ready !== false && !isBlacklisted(track));
 const trackKey = (t) => t.channel + ":" + t.id;
 const mediaBase = CFG.accounts ? "/api/media" : "/api";
@@ -341,7 +351,7 @@ function selectPlayingTrack(track, fromHist) {
   nextPick = null;
   if (!account) LS.set("last", id);
   $("#cu").textContent = "0:00";
-  $("#seek").value = 0;
+  setRange($("#seek"), 0);
   deck(track);
 }
 
@@ -555,7 +565,8 @@ function nextId(d) {
 }
 function step(d) {
   if (d > 0) return play(pickNext());
-  if (!queueTracks().length) return;
+  const queue = queueTracks();
+  if (!queue.length) return;
   if (d < 0) {
     if (au.currentTime > 3) {
       au.currentTime = 0;
@@ -563,7 +574,7 @@ function step(d) {
     }
     while (hist.length) {
       const previous = playable(hist.pop());
-      if (previous && (playlistTracks || playlistChannel || follows.get(previous.channel))) return play(previous.id, true);
+      if (previous && (playlistChannel ? queue.includes(previous) : playlistTracks || follows.get(previous.channel))) return play(previous.id, true);
     }
   }
   play(nextId(d));
@@ -643,28 +654,36 @@ const trackActionLabel = (t) => (
 const trackTitle = (track) => `<span class="track-label"><span dir="auto">${esc(track.title)}</span>${track.ready === false
   ? '<small>Audio pending</small>' : ""}</span>`;
 
-function render() {
-  const q = $("#q").value.trim().toLowerCase();
-  const enabled = new Set(activeChannels());
-  const available = T.filter((t) => enabled.has(t.channel) && !isBlacklisted(t));
-  V = available.filter(
-    (t) => (!S.favOnly || favs.has(t.id)) &&
-      `${t.title} ${t.artist} ${channelName(t.channel)} ${channelIdentity(channelInfo.get(t.channel) || { id: t.channel })}`.toLowerCase().includes(q),
-  );
+function channelTracks(id) {
+  return T.filter((track) => track.channel === id && !isBlacklisted(track));
+}
+
+// Library and channel queues must use the same ordering as their visible rows.
+function filterTracks(tracks, { query = "", favOnly = false, sort = "new" } = {}) {
+  const q = query.trim().toLowerCase();
   const sorting = {
     new: (a, b) => b.date.localeCompare(a.date),
     old: (a, b) => a.date.localeCompare(b.date),
     az: (a, b) => a.title.localeCompare(b.title),
     long: (a, b) => durationOf(b) - durationOf(a),
   };
-  V.sort(sorting[S.sort] || sorting.new);
+  return tracks.filter((t) => (!favOnly || favs.has(t.id)) &&
+    (!q || `${t.title} ${t.artist} ${channelName(t.channel)} ${channelIdentity(channelInfo.get(t.channel) || { id: t.channel })}`.toLowerCase().includes(q))
+  ).sort(sorting[sort] || sorting.new);
+}
+
+function render() {
+  channelQueue = null;
+  const enabled = new Set(activeChannels());
+  const available = T.filter((t) => enabled.has(t.channel) && !isBlacklisted(t));
+  V = filterTracks(available, { query: $("#q").value, favOnly: S.favOnly, sort: S.sort });
   nextPick = null;
   $("#library-track-panel").hidden = !V.length;
   $("#list").innerHTML = V.map((t) => {
     const liked = favs.has(t.id);
     return `<li data-id="${t.id}" class="track-grid${t.id === cur ? " cur" : ""}">
       <button class="track-play" type="button" aria-label="${esc(trackActionLabel(t))}">${thumbnail(t, true)}${trackTitle(t)}</button>
-      <span class="track-source"><span dir="auto">${esc(t.artist || "Unknown artist")}</span><span>${esc(channelInfo.get(t.channel)?.invite_only ? channelName(t.channel) : "@" + t.channel)}</span></span>
+      <span class="track-source"><span dir="auto">${esc(t.artist || "Unknown artist")}</span><span><bdi>${esc(channelInfo.get(t.channel)?.invite_only ? channelName(t.channel) : "@" + t.channel)}</bdi></span></span>
       <span class="track-time">${durationLabel(durationOf(t))}</span>
       <button class="mini track-like" data-f aria-label="${likeLabel(t, liked)}" aria-pressed="${liked}">${likeContent(t, liked)}</button>
       <button type="button" class="mini" data-menu aria-label="More actions for ${esc(t.title)}" aria-haspopup="dialog" aria-controls="track-menu">${ic("more")}</button>
@@ -756,6 +775,15 @@ async function toggleFav(id) {
     updateLikeButton(button, byId(id), liked);
   }
   if (S.favOnly) render();
+  const track = byId(id);
+  if (track && playlistFilters.get(track.channel)?.favOnly) {
+    if (playlistChannel === track.channel) {
+      channelQueue = null;
+      nextPick = null;
+      renderNext();
+    }
+    if (!$("#page-explore").hidden && $("#explore-list")?.dataset.channel === track.channel) renderPlaylist(channelInfo.get(track.channel));
+  }
   favUI();
   if (id === sharedKey) renderSharedTrack();
   toast(liked ? "Liked" : "Like removed");
@@ -797,6 +825,8 @@ function selectVisualizer(index) {
   S.viz = index;
   const mode = TH[S.theme].viz[index];
   $(".stage").dataset.visualizer = mode;
+  fullPlayer.classList.toggle("has-visualizer", mode !== "off");
+  $("#vizb").setAttribute("aria-pressed", mode !== "off");
   $("#vizb").setAttribute("aria-label", `Change visualizer (current: ${mode})`);
 }
 
@@ -808,7 +838,7 @@ $("#vizb").onclick = () => {
 function setVol(v) {
   S.vol = Math.max(0, Math.min(1, v));
   A.forEach((a) => (a.volume = S.vol));
-  $("#vol").value = S.vol;
+  setRange($("#vol"), S.vol);
   LS.set("vol", S.vol);
   $("#mute").innerHTML = ic(S.vol === 0 || muted ? "mute" : "vol");
 }
@@ -822,6 +852,10 @@ $("#mute").onclick = () => {
   A.forEach((a) => (a.muted = muted));
   $("#mute").innerHTML = ic(muted ? "mute" : "vol");
 };
+function setRange(input, value) {
+  input.value = value;
+  input.style.setProperty("--fill", (input.valueAsNumber / Number(input.max)) * 100 + "%");
+}
 let drag = false;
 $("#seek").addEventListener("pointerdown", () => (drag = true));
 for (const event of ["pointerup", "pointercancel"]) {
@@ -829,6 +863,7 @@ for (const event of ["pointerup", "pointercancel"]) {
 }
 $("#seek").oninput = (e) => {
   const v = e.target.value;
+  setRange(e.target, v);
   if (Number.isFinite(au.duration) && au.duration > 0) {
     au.currentTime = (au.duration * v) / 1000;
     $("#cu").textContent = fmt(au.currentTime);
@@ -908,7 +943,7 @@ A.forEach((a) => {
     recordListening(a);
     if (!drag) {
       const v = Number.isFinite(a.duration) && a.duration > 0 ? (a.currentTime / a.duration) * 1000 : 0;
-      $("#seek").value = v;
+      setRange($("#seek"), v);
     }
     $("#cu").textContent = fmt(a.currentTime);
     if (!a.paused && (queuedNext || a.currentTime > 3 || (canCrossfade && S.crossfade))) preload();
@@ -1024,6 +1059,14 @@ const lyricsStatus = $("#lyrics-status");
 const lyricsList = $("#lyrics-lines");
 const lyricsText = $("#lyrics-text");
 let allLyrics = false, lyricsKey = null, lyricsRequest = null, lyricCues = [], activeLyric = -2;
+const playerFont = $("#player-font");
+playerFont.value = LS.get("playerFont", "serif");
+if (!playerFont.value) playerFont.value = "serif";
+fullPlayer.dataset.font = playerFont.value;
+playerFont.onchange = () => {
+  fullPlayer.dataset.font = playerFont.value;
+  LS.set("playerFont", playerFont.value);
+};
 const transitionSelect = $("#lyric-transition");
 transitionSelect.value = LS.get("lyricTransition", "slide");
 if (!transitionSelect.value) transitionSelect.value = "slide";
@@ -1054,12 +1097,21 @@ function appendLyricWords(row, text) {
 function renderLyricWindow(index, transition = "none") {
   const previous = lyricCues.findLastIndex((cue, position) => position < index && cue.row);
   const next = lyricCues.findIndex((cue, position) => position > index && cue.row);
-  const rows = [previous, index, next].map((position) => lyricCues[position]?.row).filter(Boolean);
+  const positions = [previous, index, next];
+  if (!allLyrics && matchMedia("(max-width: 700px) and (min-height: 740px) and (orientation: portrait)").matches) {
+    positions.unshift(lyricCues.findLastIndex((cue, i) => i < previous && cue.row));
+    if (next >= 0) positions.push(lyricCues.findIndex((cue, i) => i > next && cue.row));
+  }
+  const rows = positions.map((position) => lyricCues[position]?.row).filter(Boolean);
   const oldPositions = transition === "slide" ? new Map([...lyricsList.children].filter((row) => !row.hidden)
     .map((row) => [row, row.getBoundingClientRect().top])) : null;
   for (const row of lyricsList.children) {
     row.getAnimations().forEach((animation) => animation.cancel());
     row.hidden = !allLyrics && !rows.includes(row);
+  }
+  if (!allLyrics) {
+    const current = lyricCues[index]?.row;
+    lyricsList.scrollTop = current ? current.offsetTop + (current.offsetHeight - lyricsList.clientHeight) / 2 : 0;
   }
   if (transition === "pop") {
     lyricCues[index]?.row?.animate(
@@ -1113,7 +1165,7 @@ function toggleAllLyrics() {
   lyricsList.classList.toggle("all-lyrics", allLyrics);
   renderLyricWindow(activeLyric);
   const row = lyricCues[activeLyric]?.row;
-  lyricsList.scrollTop = allLyrics && row ? row.offsetTop - lyricsList.clientHeight / 3 : 0;
+  if (allLyrics && row) lyricsList.scrollTop = row.offsetTop - lyricsList.clientHeight / 3;
 }
 
 lyricsList.ondblclick = toggleAllLyrics;
@@ -1694,6 +1746,29 @@ function drawViz(d, t) {
 }
 
 /* ---------- main loop ---------- */
+// Mirror the selected renderer without analysing or drawing the spectrum twice.
+const focusCanvas = $("#focus-viz");
+const focusContext = focusCanvas.getContext("2d");
+const focusGlow = $("#focus-glow");
+let glowLevel = 0;
+function drawFocus(signal) {
+  if (focusCanvas.width !== VW || focusCanvas.height !== vz.height) {
+    focusCanvas.width = VW;
+    focusCanvas.height = vz.height;
+  }
+  focusContext.globalCompositeOperation = "copy";
+  focusContext.drawImage(vz, 0, 0);
+
+  // RMS follows the music, with a faster attack and a softer release.
+  let power = 0;
+  for (const sample of signal.w) power += ((sample - 128) / 128) ** 2;
+  const rms = Math.sqrt(power / signal.w.length);
+  // The Web Audio graph already receives the element volume. The existing
+  // fallback signal (including iOS) needs the volume applied explicitly.
+  const level = au.paused || muted || !S.vol ? 0 : Math.min(1, rms * 4) * (an ? 1 : S.vol);
+  glowLevel += (level - glowLevel) * (level > glowLevel ? .28 : .07);
+  focusGlow.style.transform = `scale(${(.66 + glowLevel * 1.22).toFixed(3)})`;
+}
 const frame$ = $("#cframe");
 let lastSx = 0;
 function frame(t) {
@@ -1705,7 +1780,10 @@ function frame(t) {
   const d = signal(t);
   E += (d.bass - E) * 0.25;
   if (TH[S.theme].city && !REDUCED) drawBg(t, E);
-  if (VW && vz.height && !REDUCED) drawViz(d, t);
+  if (VW && vz.height && !playerMotionPreference.matches) {
+    drawViz(d, t);
+    if (focusToggle.checked && TH[S.theme].viz[S.viz] !== "off") drawFocus(d);
+  }
   if (S.theme === "cyberpunk") {
     const sx = Math.round(E * E * 7 * 10) / 10;
     if (Math.abs(sx - lastSx) > 0.2) {
@@ -1826,7 +1904,7 @@ function syncChannelOptions() {
     input.disabled = Boolean(pending);
   }
   const total = $("#library-channel-options").children.length;
-  $("#library-channel-toggle").textContent = `Channels · ${activeChannels().length} of ${total}`;
+  $("#library-channel-toggle").textContent = `Channels ${activeChannels().length}/${total}`;
 }
 
 const channelIdentity = (item) => item.invite_only ? "Private Telegram channel" : "@" + item.id;
@@ -2212,6 +2290,7 @@ function clearPlayer() {
   finishFade();
   A.forEach(releaseAudio);
   cur = currentTrack = pre = nextPick = queuedNext = playlistChannel = playlistTracks = null;
+  channelQueue = null;
   hist = [];
   for (const dialog of [fullPlayer, trackMenu, $("#share-dialog"), $("#blacklist-dialog")]) if (dialog.open) dialog.close();
   for (const img of [$("#cover"), $("#dock-cover"), qr]) {
@@ -2226,7 +2305,7 @@ function clearPlayer() {
   $("#follow-now").hidden = true;
   $("#cu").textContent = "0:00";
   $("#du").textContent = "—";
-  $("#seek").value = 0;
+  setRange($("#seek"), 0);
   document.title = CFG.name;
   if ("mediaSession" in navigator) navigator.mediaSession.metadata = null;
   refreshLyrics();
@@ -2430,7 +2509,7 @@ let pageSwipe;
 pageMain.addEventListener("pointerdown", (event) => {
   pageSwipe = null;
   if (!mobileNavigation.matches || event.pointerType !== "touch" || !event.isPrimary
-      || navExpanded() || event.target.closest("input, select, textarea, [contenteditable]")
+      || navExpanded() || event.target.closest("input, select, textarea, [contenteditable], #home-library")
       || event.clientX <= 22 || event.clientX >= innerWidth - 22) return;
   const route = pageRoute();
   const index = destinations.indexOf(route);
@@ -2452,24 +2531,47 @@ pageMain.addEventListener("pointerup", (event) => {
   location.hash = target;
 });
 
+// Keep the browse links in the same order as the swipe destinations.
+const browseLinks = $(".home-links");
+for (const header of $$("#page-library .library > .page-head, #page-explore > .page-head")) {
+  header.after(browseLinks.cloneNode(true));
+}
+
+// Channel details can be opened from either browse list. Keep the entry
+// position only for that trip, so a direct link still leads back to Discover.
+let channelOrigin;
+$("#explore-content").addEventListener("click", (event) => {
+  const link = event.target.closest('a[href^="#explore/"]');
+  if (!link || event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  channelOrigin = { route: pageRoute(), detail: link.hash.slice(1), y: scrollY };
+});
+
 function showPage(focus = false) {
   const route = pageRoute();
   const requested = route.split(/[/?]/, 1)[0];
   const page = requested === "account" ? "profile"
     : ["library", "settings", "profile", "explore", "invite", "notifications"].includes(requested) ? requested : "home";
   const navRoute = page === "explore" && route.startsWith("explore/") ? "explore/~channels" : page;
-  for (const link of $$(".navigation a")) {
+  for (const link of $$(".navigation a, .home-links a")) {
     if (link.hash === "#" + navRoute) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
   for (const section of $$("main > [id^=page-]")) {
     section.hidden = section.id !== "page-" + page;
   }
+  const returnY = channelOrigin?.route === route ? channelOrigin.y : 0;
+  if (channelOrigin?.detail !== route) channelOrigin = undefined;
+  if (page === "explore") {
+    const fromFeed = channelOrigin?.route === "explore";
+    const back = $("#explore-back");
+    back.href = fromFeed ? "#explore" : "#explore/~channels";
+    back.textContent = fromFeed ? "← For You" : "← Discover channels";
+  }
   if (page === "profile") renderProfile();
   renderCommunityPage(page);
   if (focus) {
     closeNav();
-    window.scrollTo(0, 0);
+    window.scrollTo(0, returnY);
     $(`#${page}-title`).focus({ preventScroll: true });
     if (swipeDirection && !REDUCED) {
       $(`#page-${page}`).animate({ translate: [`${swipeDirection * 24}px 0`, "0 0"] },

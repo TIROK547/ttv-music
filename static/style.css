@@ -1706,9 +1706,6 @@ select option { background: var(--panel); color: var(--tx); }
 .channel-option label { display: flex; align-items: center; gap: inherit; flex: 1; min-width: 0; cursor: pointer; }
 .channel-option a.chip { display: inline-flex; align-items: center; text-decoration: none; }
 #channel-rail span { overflow: hidden; text-overflow: ellipsis; }
-#explore-tabs { margin: 8px 0 0; }
-#explore-tabs a { min-height: 36px; }
-#explore-tabs a[aria-current="true"] { background: var(--selected); border-color: var(--line); }
 #library-channels { margin: -6px 0 14px; }
 #library-channel-toggle { color: var(--dim); }
 #library-channel-options { display: flex; flex-wrap: wrap; gap: 0 16px; }
@@ -1787,6 +1784,8 @@ select:hover, .search:hover { background: color-mix(in srgb, var(--tx) 10%, tran
     min-height: calc(100dvh - var(--measured-dock, var(--dock-height)) - 53px - env(safe-area-inset-top));
     touch-action: pan-y pinch-zoom;
   }
+  /* A touch inside a nested scroller stops inheriting gestures from main. */
+  #page-library .library, #library-track-panel, #library-channel-options { touch-action: pan-y pinch-zoom; }
   .home-tracks { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #home-library li:nth-child(n + 5) { display: none; }
   .home-discovery { display: block; }
@@ -1882,7 +1881,6 @@ select:hover, .search:hover { background: color-mix(in srgb, var(--tx) 10%, tran
   #explore-content .track-grid { grid-template-columns: minmax(0, 1fr) minmax(0, .66fr) 4ch 46px 31px; gap: 3px; }
   #explore-list .track-source { font-size: .77rem; }
 }
-#explore-tabs { display: flex; width: fit-content; margin-bottom: 14px; }
 #explore-search { display: flex; margin-bottom: 10px; }
 #explore-search[hidden] { display: none; }
 #explore-list .track-source > span:last-child { white-space: normal; overflow: visible; text-overflow: clip; }
@@ -1964,9 +1962,8 @@ dialog > .form-alert { margin-bottom: 14px; }
 .form-alert[hidden] { display: none; }
 #guest-account-dialog .settings-tabs { margin: 12px 0; }
 
-.follow-btn[aria-pressed="false"] { text-shadow: 0 0 10px color-mix(in srgb, var(--a) 50%, transparent); }
 :is(.channel-hero, .results) .follow-btn[aria-pressed="false"], #follow-toggle[aria-pressed="false"] {
-  background: var(--a); color: var(--on-a); box-shadow: 0 0 14px color-mix(in srgb, var(--a) 32%, transparent);
+  background: var(--a); color: var(--on-a);
 }
 :is(.channel-hero, .results) .follow-btn[aria-pressed="true"], #follow-toggle[aria-pressed="true"] {
   background: var(--panel); color: var(--dim); border-color: var(--line); box-shadow: none;

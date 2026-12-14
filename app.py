@@ -72,13 +72,14 @@ FOOTER_TEXT = os.getenv("FOOTER_TEXT", "").strip()
 FOOTER_LINKS = os.getenv("FOOTER_LINKS", "")  # "Label|https://url,Label 2|https://url2"
 BASE = Path(__file__).resolve().parent
 PAGE = (BASE / "templates" / "index.html").read_text(encoding="utf-8")
+LANDING_PAGE = (BASE / "templates" / "landing.html").read_text(encoding="utf-8")
 ADMIN_PAGE = (BASE / "templates" / "admin.html").read_text(encoding="utf-8")
 PRIVACY_PAGE = (BASE / "templates" / "privacy.html").read_text(encoding="utf-8")
 COOKIE_NOTICE = (BASE / "templates" / "cookie-notice.html").read_text(encoding="utf-8")
 ASSET_VERSION = hashlib.sha256(
     (PAGE + ADMIN_PAGE + PRIVACY_PAGE + COOKIE_NOTICE + PRIVACY_POLICY_VERSION).encode() + b"".join(
         (BASE / "static" / name).read_bytes()
-        for name in ("style.css", "app.js", "community.js", "forms.js", "admin.js", "sw.js", "icon.svg", "icon.png")
+        for name in ("style.css", "listener.css", "app.js", "community.js", "forms.js", "feed.js", "admin.js", "sw.js", "icon.svg", "icon.png")
     )
 ).hexdigest()[:12]
 MAX_USERS = max(0, int(os.getenv("MAX_USERS_PER_HOUR", "20")))
@@ -594,6 +595,14 @@ async def admin_page(request: Request):
 
 
 @app.get("/", include_in_schema=False)
+async def landing_page(request: Request):
+    if "track" in request.query_params:
+        return await index(request)
+    page = render_page(LANDING_PAGE).replace("{{CATALOG}}", "catalog" if DATABASE_URL else "tracks")
+    return HTMLResponse(page, headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/listen", include_in_schema=False)
 async def index(request: Request):
     channels = [] if DATABASE_URL else [
         {"id": name, "title": "", "archive": name in FEATURED_CHANNELS, "tier": "featured" if name in FEATURED_CHANNELS else "normal"}
@@ -631,7 +640,8 @@ async def web_manifest():
     return JSONResponse({
         "name": SITE_NAME,
         "short_name": SITE_NAME,
-        "start_url": "/",
+        "id": "/",
+        "start_url": "/listen",
         "scope": "/",
         "display": "standalone",
         "background_color": "#15130f",

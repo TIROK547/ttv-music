@@ -11,6 +11,7 @@
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="apple-touch-icon" href="/static/icon.png">
     <link rel="stylesheet" href="/static/style.css?v={{V}}">
+    <link rel="stylesheet" href="/static/listener.css?v={{V}}">
     <script>
       window.__CFG={{CONFIG}};
       try {
@@ -23,6 +24,7 @@
     </script>
     <script src="/static/forms.js?v={{V}}" defer></script>
     <script src="/static/app.js?v={{V}}" data-version="{{V}}" defer></script>
+    <script src="/static/feed.js?v={{V}}" defer></script>
     <script src="/static/community.js?v={{V}}" defer></script>
   </head>
   <body>
@@ -95,7 +97,7 @@
             </section>
             <header class="page-head">
               <div>
-                <h1 id="library-title" tabindex="-1">Music library</h1>
+                <h1 id="library-title" tabindex="-1">Library</h1>
                 <p id="stats">Loading library…</p>
               </div>
             </header>
@@ -110,17 +112,17 @@
                 <option value="long">Longest</option>
               </select>
               <button class="btn" id="favf" aria-pressed="false"><span data-ic="heart"></span>Liked</button>
-            </div>
-            <ul class="expand-list" id="library-channels" hidden>
-              <li class="expand-row">
-                <button id="library-channel-toggle" class="expand-trigger" type="button" aria-expanded="false">Channels</button>
-                <div class="expand-panel" inert>
-                  <div class="expand-body">
-                    <div id="library-channel-options" role="group" aria-label="Channels included in your library"></div>
+              <ul class="expand-list" id="library-channels" hidden>
+                <li class="expand-row">
+                  <button id="library-channel-toggle" class="expand-trigger" type="button" aria-expanded="false">Channels</button>
+                  <div class="expand-panel" inert>
+                    <div class="expand-body">
+                      <div id="library-channel-options" role="group" aria-label="Channels included in your library"></div>
+                    </div>
                   </div>
-                </div>
-              </li>
-            </ul>
+                </li>
+              </ul>
+            </div>
             <div class="library-track-panel" id="library-track-panel" role="region" aria-label="Scrollable track list" tabindex="0" hidden>
               <div class="track-head track-grid" aria-hidden="true">
                 <span>Title</span><span>Artist / Channel</span><span>Time</span>
@@ -155,8 +157,8 @@
                   </span>
                 </div>
                 <div class="np-actions">
-                  <a class="chip" id="np-download" href="#" download><span data-ic="dl"></span>Download</a>
-                  <button type="button" class="chip" id="player-share" aria-haspopup="dialog" disabled><span data-ic="share"></span>Share</button>
+                  <a class="chip" id="np-download" aria-label="Download" href="#" download><span data-ic="dl"></span>Download</a>
+                  <button type="button" class="chip" id="player-share" aria-label="Share" aria-haspopup="dialog" disabled><span data-ic="share"></span>Share</button>
                 </div>
               </div>
               <section id="lyrics-panel" class="lyrics-panel" aria-label="Lyrics" hidden>
@@ -172,14 +174,23 @@
         <section class="subpage" id="page-explore" aria-labelledby="explore-title" hidden>
           <header class="page-head explore-head">
             <a href="#explore/~channels" id="explore-back" hidden>← Discover channels</a>
-            <h1 id="explore-title" tabindex="-1">For You</h1>
+            <div class="explore-identity">
+              <span id="channel-avatar" hidden></span>
+              <div><h1 id="explore-title" tabindex="-1" dir="auto">For You</h1><p id="channel-handle"></p></div>
+              <p id="explore-count"></p>
+            </div>
           </header>
-          <nav class="settings-tabs" id="explore-tabs" aria-label="Explore sections">
-            <a href="#explore" data-tab="feed">For You</a><a href="#explore/~channels" data-tab="channels">Discover</a>
-          </nav>
           <label class="search" id="explore-search" hidden><span data-ic="search"></span>
             <input id="explore-q" type="search" placeholder="Search channels" autocomplete="off" aria-label="Search all channels">
           </label>
+          <div id="channel-summary" hidden></div>
+          <div class="library-tools" id="playlist-tools" hidden>
+            <label class="search"><span data-ic="search"></span>
+              <input id="playlist-q" type="search" placeholder="Search tracks or artists" autocomplete="off" aria-label="Search this playlist">
+            </label>
+            <select id="playlist-sort" aria-label="Sort playlist tracks"></select>
+            <button class="btn" id="playlist-liked" aria-pressed="false"><span data-ic="heart"></span>Liked</button>
+          </div>
           <p id="explore-status" role="status"></p>
           <div id="explore-content"></div>
         </section>
@@ -302,6 +313,16 @@
           <section class="settings-section" aria-labelledby="playback-title">
             <h2 id="playback-title">Playback</h2>
             <div class="playback-setting">
+              <label for="player-font">Player and lyrics font</label>
+              <select id="player-font" aria-describedby="player-font-hint">
+                <option value="serif">Playfair Display</option>
+                <option value="sans">DM Sans</option>
+                <option value="system">System</option>
+                <option value="mono">Monospace</option>
+              </select>
+              <p id="player-font-hint">Persian text always uses Vazirmatn.</p>
+            </div>
+            <div class="playback-setting">
               <label for="lyric-transition">Lyrics transition</label>
               <select id="lyric-transition">
                 <option value="slide">Slide</option>
@@ -400,7 +421,7 @@
     <section id="deck" class="dock" aria-label="Music player">
       <button type="button" class="dock-track" id="dock-expand" aria-label="Open full-screen player" aria-describedby="dock-title" aria-haspopup="dialog" aria-controls="full-player">
         <span class="dock-art"><span data-ic="note"></span><img id="dock-cover" alt="" hidden></span>
-        <span class="dock-meta"><strong id="dock-title">Nothing playing</strong><small id="dock-artist"></small></span>
+        <span class="dock-meta"><strong id="dock-title" dir="auto">Nothing playing</strong><small id="dock-artist" dir="auto"></small></span>
       </button>
       <div class="transport">
         <div class="tr">
@@ -426,6 +447,7 @@
       </div>
     </section>
     <dialog id="full-player" aria-labelledby="full-player-title">
+      <div id="focus-effects" aria-hidden="true"><div id="focus-glow"></div><canvas id="focus-viz"></canvas></div>
       <div class="full-player-content">
         <header class="dialog-head player-bar">
           <form method="dialog"><button class="ib round" aria-label="Minimize full-screen player" autofocus><span data-ic="minimize"></span></button></form>

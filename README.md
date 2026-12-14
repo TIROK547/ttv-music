@@ -15,11 +15,13 @@ It includes a searchable player, public Explore playlists, optional accounts, an
 - Next track is preloaded, so songs change without a wait
 - Search, sort, track likes and like counts, shuffle, repeat, keyboard shortcuts, lock-screen controls
 - Open the full-screen player from the dock or the current track
-- Use the **Lyrics / Focus** dropdown in the full-screen player to turn on either option or both. Focus shows the cover and any enabled lyrics; tap to reveal playback and sharing controls for five seconds. Choose a lyrics transition in Settings or double-click synced lyrics to read the full text.
+- Use the **Lyrics** and **Focus** buttons in the full-screen player separately or together. Tap in Focus to reveal the controls for five seconds. With the visualizer on, Focus mirrors the visualizer behind the cover and adds a glow that changes with the sound level. Devices without audio analysis use the existing fallback animation and volume setting. Reduced motion keeps the glow still.
+- Choose a player and lyrics font and a lyrics transition in **Settings → Playback**. Persian text retains Vazirmatn. Double-click synced lyrics to read the full text.
+- Each channel playlist has its own search, sort order and Liked filter. Start a track there to play from that selection. Filters are kept for the current page session, independently of the Library.
 - Track menu for Play next, Download, sharing, and blacklisting a song or its singer. Manage the blacklist in **Settings → Playlist**.
 - Playback settings for a sleep timer and a 0–15 second crossfade
-- Follow channels from Explore or a TTV Music invite link. In **Library → Channels**, select the followed channels you want to play together.
-- Download individual tracks or get ZIPs for featured channels from Explore or Settings
+- Switch between **Library**, **For You**, and **Discover** with a tap or a swipe on mobile. Follow channels from either browse list or a TTV Music invite link. In **Library → Channels**, select the followed channels you want to play together.
+- Download individual tracks or get ZIPs for featured channels from Discover or Settings
 - Responsive: phones, tablets, laptops and big screens, portrait and landscape
 - Optional username/password accounts with verified email recovery, channel requests, privacy controls, and account deletion
 - Listening profile with links to recent and top tracks, listening streaks, session history, and follower totals for your channels

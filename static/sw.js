@@ -10,8 +10,12 @@ self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(SHELL);
     await cache.addAll([
-      "/", "/manifest.webmanifest",
-      "/static/forms.js?v=" + VERSION, "/static/app.js?v=" + VERSION, "/static/community.js?v=" + VERSION, "/static/style.css?v=" + VERSION,
+      "/listen", "/manifest.webmanifest",
+      "/static/forms.js?v=" + VERSION, "/static/feed.js?v=" + VERSION, "/static/app.js?v=" + VERSION, "/static/community.js?v=" + VERSION, "/static/style.css?v=" + VERSION,
+      "/static/listener.css?v=" + VERSION,
+      "/static/fonts/playfair-display-latin-wght-normal.woff2",
+      "/static/fonts/playfair-display-latin-wght-italic.woff2",
+      "/static/fonts/dm-sans-latin-wght-normal.woff2",
       "/static/icon.png", "/static/icon.svg", "/static/minecraft-cover.svg",
       "/static/vice-city.webp", "/static/fonts/vazirmatn-33.003.woff2",
     ].map((url) => new Request(url, { cache: "reload" })));
@@ -36,7 +40,7 @@ self.addEventListener("fetch", (event) => {
   if (/^\/api\/(media\/)?stream\/\d+$/.test(url.pathname) && ["GET", "HEAD"].includes(request.method)) {
     event.respondWith(serveAudio(request, url.pathname.startsWith("/api/media/")));
   } else if (request.method === "GET") {
-    if (request.mode === "navigate" && url.pathname === "/") {
+    if (request.mode === "navigate" && ["/", "/listen"].includes(url.pathname)) {
       event.respondWith(navigate(request));
     } else if (url.pathname.startsWith("/static/") || url.pathname === "/manifest.webmanifest") {
       event.respondWith(caches.match(request, { cacheName: SHELL })
@@ -51,7 +55,7 @@ self.addEventListener("fetch", (event) => {
 });
 
 async function navigate(request) {
-  const cached = await caches.match("/", { cacheName: SHELL }).catch(() => undefined);
+  const cached = await caches.match("/listen", { cacheName: SHELL }).catch(() => undefined);
   try {
     const response = await fetch(request, { signal: cached ? AbortSignal.timeout?.(4000) : undefined });
     return response.ok ? response : cached || response;
