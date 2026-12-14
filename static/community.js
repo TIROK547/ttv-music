@@ -47,6 +47,7 @@ function applyAccount(data, followVersion, blacklistVersion, notificationVersion
     playlistFilters.clear();
     if (channelInviteDialog.open) channelInviteDialog.close();
     if (followersDialog.open) followersDialog.close();
+    if (unfollowDialog.open) unfollowDialog.close("cancel");
   }
   account = data.user;
   accountLoaded = true;
@@ -265,12 +266,13 @@ function notificationButton(channel) {
   return `<button class="btn channel-notify" type="button" data-notify="${channel.id}" aria-pressed="${enabled}" aria-label="Notifications for ${esc(channelTitle(channel))}">${ic("bell")}<span>${enabled ? "Notifications on" : "Notify me"}</span></button>`;
 }
 
-function feedRow(track, item, plain = false) {
+function trackRow(track, withSource = true) {
+  const item = channelInfo.get(track.channel) || { id: track.channel };
   const liked = favs.has(track.id);
   return `<li data-id="${esc(track.id)}" class="track-grid${track.id === cur ? " cur" : ""}">
     <button class="track-play" type="button" data-feed-play="${esc(track.id)}" aria-label="${esc(trackActionLabel(track))}">${thumbnail(track, true)}${trackTitle(track)}</button>
     <span class="track-source"><span dir="auto">${esc(track.artist || "Unknown artist")}</span>
-      ${plain ? "" : `<span><a href="#explore/${item.id}">${esc(item.invite_only ? channelTitle(item) : channelIdentity(item))}</a><i class="sep"> · </i>${followButton(item)}</span>`}</span>
+      ${!withSource ? "" : `<span><a dir="auto" href="#explore/${item.id}">${esc(item.invite_only ? channelTitle(item) : channelIdentity(item))}</a><i class="sep"> · </i>${followButton(item)}</span>`}</span>
     <span class="track-time">${durationLabel(durationOf(track))}</span>
     <button class="mini track-like" type="button" data-feed-fav="${esc(track.id)}" aria-label="${likeLabel(track, liked)}" aria-pressed="${liked}">${likeContent(track, liked)}</button>
     <button class="mini" type="button" data-feed-more="${esc(track.id)}" aria-label="More actions for ${esc(track.title)}" aria-haspopup="dialog" aria-controls="track-menu">${ic("more")}</button>
@@ -316,7 +318,7 @@ function renderPlaylist(channel) {
   if (!status && available.length !== tracks.length) status = `${tracks.length} of ${available.length} tracks`;
   $("#explore-content").innerHTML = `
     <div class="track-head track-grid" aria-hidden="true" ${tracks.length ? "" : "hidden"}><span>Title</span><span>Artist</span><span>Time</span></div>
-    <ul id="explore-list" data-channel="${channel.id}" aria-label="Playlist tracks">${tracks.map((track) => feedRow(track, channel, true)).join("")}</ul>`;
+    <ul id="explore-list" data-channel="${channel.id}" aria-label="Playlist tracks">${tracks.map((track) => trackRow(track, false)).join("")}</ul>`;
   setStatus("#explore-status", status);
   return available.length;
 }
@@ -387,7 +389,7 @@ function renderExplore() {
   const shown = mixed.slice(0, feedLimit);
   feedOrder = mixed.map((track) => track.id);
   content.innerHTML = `<div class="track-head track-grid" aria-hidden="true"><span>Title</span><span>Artist / Channel</span><span>Time</span></div>
-    <ul id="explore-list" aria-label="Recommended tracks">${shown.map((track) => feedRow(track, channelInfo.get(track.channel))).join("")}</ul>
+    <ul id="explore-list" aria-label="Recommended tracks">${shown.map((track) => trackRow(track)).join("")}</ul>
     ${mixed.length > shown.length ? '<button type="button" class="btn feed-more" data-feed-more-posts>Show more</button>' : ""}`;
   if (!status && !publicChannels.length) status = "No public channels have been added yet.";
   else if (!status && !mixed.length) status = "Nothing to play here yet. Check back after the next sync.";
@@ -405,7 +407,7 @@ function setFollow(id, enabled, listener) {
   showChannelOptions();
   updateChannelLinks();
   render();
-  for (const button of $$(`[data-follow="${id}"]`)) {
+  for (const button of $$(`#page-explore [data-follow="${id}"]`)) {
     button.textContent = enabled ? "Unfollow" : "Follow";
     button.setAttribute("aria-pressed", enabled);
     button.setAttribute("aria-label", `${enabled ? "Unfollow" : "Follow"} ${channelName(id)}`);
@@ -477,7 +479,7 @@ async function changeFollow(id, enabled, button) {
   } finally {
     button.disabled = false;
     if (restoreFocus && document.activeElement === document.body) {
-      const current = button.isConnected ? button : $(`[data-follow="${id}"]`);
+      const current = button.isConnected ? button : $(`#page-explore [data-follow="${id}"]`);
       current?.focus({ preventScroll: true });
     }
   }
@@ -508,6 +510,44 @@ async function showFollowers(channel, after) {
     if (followerListRequest === request) followersMore.disabled = false;
   }
 }
+
+// A Library unfollow removes every track from that source. Confirm the
+// channel before changing the list, especially for invite-only channels.
+const unfollowDialog = $("#unfollow-dialog");
+function confirmLibraryUnfollow(button) {
+  const id = button.dataset.follow;
+  $("#unfollow-title").textContent = `Unfollow ${channelName(id)}?`;
+  unfollowDialog.returnValue = "";
+  unfollowDialog.onclose = () => {
+    if (unfollowDialog.returnValue === "unfollow" && follows.has(id)) void changeFollow(id, false, button);
+  };
+  unfollowDialog.showModal();
+}
+
+function trackRowAction({ target }) {
+  const action = target.closest("button");
+  const row = action?.closest("li[data-id]");
+  if (!row) return;
+  const { id } = row.dataset;
+  if (action.hasAttribute("data-feed-fav")) return toggleFav(id);
+  if (action.hasAttribute("data-feed-more")) return openTrackMenu(byId(id), action);
+  const library = row.closest("#list");
+  if (library && action.hasAttribute("data-follow")) return confirmLibraryUnfollow(action);
+  if (!action.hasAttribute("data-feed-play")) return;
+  if (library) useLibraryQueue();
+  else {
+    playlistChannel = row.closest("[data-channel]")?.dataset.channel || null;
+    playlistTracks = playlistChannel ? null : feedOrder.slice();
+  }
+  if (isActiveTrack(id)) {
+    nextPick = null;
+    renderNext();
+    return openFullPlayer(action);
+  }
+  play(id);
+}
+$("#list").addEventListener("click", trackRowAction);
+$("#explore-content").addEventListener("click", trackRowAction);
 
 $("#page-explore").onclick = async ({ target }) => {
   const followersLink = target.closest("[data-followers]");
@@ -545,25 +585,6 @@ $("#page-explore").onclick = async ({ target }) => {
   }
   const more = target.closest("[data-feed-more-posts]");
   if (more) { feedLimit += 12; return renderExplore(); }
-  const feed = target.closest("[data-feed-play]");
-  if (feed) {
-    const id = feed.dataset.feedPlay;
-    const own = feed.closest("[data-channel]")?.dataset.channel;
-    playlistChannel = own || null;
-    playlistTracks = own ? null : feedOrder.slice();
-    if (isActiveTrack(id)) {
-      nextPick = null;
-      renderNext();
-      return openFullPlayer(feed);
-    }
-    return play(id);
-  }
-  const favorite = target.closest("[data-feed-fav]");
-  if (favorite) {
-    return toggleFav(favorite.dataset.feedFav);
-  }
-  const menu = target.closest("[data-feed-more]");
-  if (menu) return openTrackMenu(byId(menu.dataset.feedMore), menu);
   const button = target.closest("[data-explore-play]");
   if (button) {
     const id = button.dataset.explorePlay;

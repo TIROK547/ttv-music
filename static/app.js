@@ -37,17 +37,17 @@ const MONO = 'ui-monospace,Menlo,Consolas,"Courier New",monospace';
 
 /* ---------- themes ---------- */
 const TH = {
-  dark: { viz: ["bars", "wave", "off"], band: 0.85 },
-  light: { viz: ["bars", "wave", "off"], band: 0.85 },
-  terminal: { viz: ["ascii", "scope", "off"], band: 0.74, pixelArt: true },
-  spotify: { viz: ["bars", "off"], band: 0.89 },
-  cyberpunk: { viz: ["bars", "ring", "wave", "off"], city: true },
-  study: { viz: ["calm", "off"] },
-  arcade: { viz: ["ascii", "scope", "off"], band: 0.82, pixelArt: true },
-  minecraft: { viz: ["bars", "scope", "off"], band: 0.78, artwork: "/static/minecraft-cover.svg" },
-  omarchy: { viz: ["scope", "ascii", "off"], band: 0.78 },
-  windows11: { viz: ["wave", "calm", "off"] },
-  vicecity: { viz: ["wave", "bars", "off"], artwork: "/static/vice-city.webp" },
+  dark: { viz: ["bars", "wave", "blob", "off"], band: 0.85 },
+  light: { viz: ["bars", "wave", "blob", "off"], band: 0.85 },
+  terminal: { viz: ["ascii", "scope", "blob", "off"], band: 0.74, pixelArt: true },
+  spotify: { viz: ["bars", "blob", "off"], band: 0.89 },
+  cyberpunk: { viz: ["bars", "ring", "wave", "blob", "off"], city: true },
+  study: { viz: ["calm", "blob", "off"] },
+  arcade: { viz: ["ascii", "scope", "blob", "off"], band: 0.82, pixelArt: true },
+  minecraft: { viz: ["bars", "scope", "blob", "off"], band: 0.78, artwork: "/static/minecraft-cover.svg" },
+  omarchy: { viz: ["scope", "ascii", "blob", "off"], band: 0.78 },
+  windows11: { viz: ["wave", "calm", "blob", "off"] },
+  vicecity: { viz: ["wave", "bars", "blob", "off"], artwork: "/static/vice-city.webp" },
 };
 const THEMES = Object.keys(TH);
 const systemDark = matchMedia("(prefers-color-scheme: dark)");
@@ -64,6 +64,13 @@ const IC = {
   bell: ["M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0"],
   explore: ["M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Zm-6-4-2.5 5.5L8 16l2.5-5.5L16 8Z"],
   settings: ["M4 6h16M4 12h16M4 18h16M8 3v6m8 0v6m-6 0v6"],
+  controls: ["M3 5h4m4 0h10M3 12h10m4 0h4M3 19h4m4 0h10M11 5a2 2 0 1 1-4 0 2 2 0 0 1 4 0m6 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0m-6 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0"],
+  theme: ["M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20m0 2v16a8 8 0 0 0 0-16", 1],
+  playlist: ["M8 5h13M8 12h13M8 19h13M3 5h.2M3 12h.2M3 19h.2"],
+  storage: ["M3 6a9 4 0 1 0 18 0 9 4 0 1 0-18 0v12a9 4 0 0 0 18 0V6M3 12a9 4 0 0 0 18 0"],
+  sound: ["M3 10v4m5-9v14m5-17v20m5-16v12m4-8v4"],
+  moon: ["M21 15A9.5 9.5 0 0 1 9 3a9.5 9.5 0 1 0 12 12Z"],
+  replay: ["M3 4v6h6M3 10a9 9 0 1 1 2 8"],
   telegram: ["M3 11 21 4l-4 16-6-5-3 3v-6l9-5"],
   menu: ["M4 6h16M4 12h16M4 18h16"],
   close: ["m6 6 12 12M18 6 6 18"],
@@ -205,7 +212,11 @@ function setTheme(n) {
   LS.set("theme", n);
   n = resolveTheme(n);
   S.theme = n;
-  selectVisualizer(0);
+  const modes = TH[n].viz;
+  visualizerSelect.replaceChildren(...modes.map((mode) => new Option(
+    mode === "ascii" ? "ASCII" : mode[0].toUpperCase() + mode.slice(1), mode,
+  )));
+  selectVisualizer(Math.max(0, modes.indexOf(LS.get("viz_" + n))));
   document.documentElement.dataset.theme = n;
   if (TH[n].artwork || TH[n].pixelArt) $("#idle-art").src = TH[n].artwork || pixelArt();
   if (currentTrack) {
@@ -679,16 +690,7 @@ function render() {
   V = filterTracks(available, { query: $("#q").value, favOnly: S.favOnly, sort: S.sort });
   nextPick = null;
   $("#library-track-panel").hidden = !V.length;
-  $("#list").innerHTML = V.map((t) => {
-    const liked = favs.has(t.id);
-    return `<li data-id="${t.id}" class="track-grid${t.id === cur ? " cur" : ""}">
-      <button class="track-play" type="button" aria-label="${esc(trackActionLabel(t))}">${thumbnail(t, true)}${trackTitle(t)}</button>
-      <span class="track-source"><span dir="auto">${esc(t.artist || "Unknown artist")}</span><span><bdi>${esc(channelInfo.get(t.channel)?.invite_only ? channelName(t.channel) : "@" + t.channel)}</bdi></span></span>
-      <span class="track-time">${durationLabel(durationOf(t))}</span>
-      <button class="mini track-like" data-f aria-label="${likeLabel(t, liked)}" aria-pressed="${liked}">${likeContent(t, liked)}</button>
-      <button type="button" class="mini" data-menu aria-label="More actions for ${esc(t.title)}" aria-haspopup="dialog" aria-controls="track-menu">${ic("more")}</button>
-    </li>`;
-  }).join("");
+  $("#list").innerHTML = V.map((track) => trackRow(track)).join("");
   const unavailable = [...enabled].filter((id) => missingChannels.includes(id));
   const hasFollows = !$("#library-channels").hidden;
   $("#st").textContent = [
@@ -708,20 +710,6 @@ function render() {
   updateNowFollow();
   renderHome();
 }
-$("#list").onclick = (event) => {
-  const action = event.target.closest("button");
-  if (!action) return;
-  const { id } = action.closest("li").dataset;
-  if (action.hasAttribute("data-f")) toggleFav(id);
-  else if (action.hasAttribute("data-menu")) openTrackMenu(byId(id), action);
-  else {
-    useLibraryQueue();
-    if (isActiveTrack(id)) {
-      renderNext();
-      openFullPlayer(action);
-    } else play(id);
-  }
-};
 document.addEventListener("error", (e) => {
   if (e.target instanceof HTMLImageElement && e.target.matches(".th img")) e.target.hidden = true;
 }, true);
@@ -771,7 +759,7 @@ async function toggleFav(id) {
   liked ? favs.add(id) : favs.delete(id);
   likeRevision++;
   if (!account) LS.set("favs", [...favs]);
-  for (const button of $$(`li[data-id="${id}"] :is([data-f], [data-feed-fav])`)) {
+  for (const button of $$(`li[data-id="${id}"] [data-feed-fav]`)) {
     updateLikeButton(button, byId(id), liked);
   }
   if (S.favOnly) render();
@@ -821,19 +809,20 @@ $("#rep").onclick = () => {
 $("#fav").onclick = () => {
   if (cur !== null) toggleFav(cur);
 };
-function selectVisualizer(index) {
+const visualizerSelect = $("#visualizer-mode");
+function selectVisualizer(index, save = false) {
   S.viz = index;
   const mode = TH[S.theme].viz[index];
-  $(".stage").dataset.visualizer = mode;
-  fullPlayer.classList.toggle("has-visualizer", mode !== "off");
+  fullPlayer.dataset.visualizer = mode;
+  visualizerSelect.value = mode;
+  if (save) LS.set("viz_" + S.theme, mode);
   $("#vizb").setAttribute("aria-pressed", mode !== "off");
   $("#vizb").setAttribute("aria-label", `Change visualizer (current: ${mode})`);
 }
-
+visualizerSelect.onchange = () => selectVisualizer(visualizerSelect.selectedIndex, true);
 $("#vizb").onclick = () => {
-  const M = TH[S.theme].viz;
-  selectVisualizer((S.viz + 1) % M.length);
-  toast("Visualizer: " + M[S.viz]);
+  selectVisualizer((S.viz + 1) % TH[S.theme].viz.length, true);
+  toast("Visualizer: " + visualizerSelect.selectedOptions[0].text);
 };
 function setVol(v) {
   S.vol = Math.max(0, Math.min(1, v));
@@ -984,10 +973,10 @@ if ("mediaSession" in navigator) {
 
 /* ---------- playback settings ---------- */
 const crossfadeInput = $("#crossfade");
-crossfadeInput.value = S.crossfade;
 crossfadeInput.disabled = !canCrossfade;
 $("#crossfade-note").hidden = canCrossfade;
 function showCrossfadeValue() {
+  setRange(crossfadeInput, S.crossfade);
   $("#crossfade-value").textContent = S.crossfade ? S.crossfade + " s" : "Off";
   crossfadeInput.setAttribute("aria-valuetext", S.crossfade ? S.crossfade + " seconds" : "Off");
 }
@@ -1005,7 +994,8 @@ function clearSleepTimer(message) {
   sleepDeadline = 0;
   $("#sleep-remaining").hidden = true;
   $("#sleep-cancel").hidden = true;
-  $("#sleep-start").textContent = "Start timer";
+  $("#sleep-start").textContent = "Start";
+  $("#sleep-start").setAttribute("aria-label", "Start timer");
   $("#sleep-status").textContent = message;
 }
 function refreshSleepTimer() {
@@ -1025,10 +1015,12 @@ $("#sleep-start").onclick = () => {
   sleepDeadline = Date.now() + Number($("#sleep-length").value) * 60_000;
   $("#sleep-remaining").hidden = false;
   $("#sleep-cancel").hidden = false;
-  $("#sleep-start").textContent = "Restart timer";
-  $("#sleep-status").textContent = "Sleep timer is running.";
+  $("#sleep-start").textContent = "Restart";
+  $("#sleep-start").setAttribute("aria-label", "Restart timer");
+  $("#sleep-status").textContent = "Playback will pause when the timer ends.";
   refreshSleepTimer();
   sleepInterval = setInterval(refreshSleepTimer, 1000);
+  $("#sleep-cancel").scrollIntoView({ block: "nearest" });
 };
 $("#sleep-cancel").onclick = () => {
   clearSleepTimer("Sleep timer cancelled.");
@@ -1062,15 +1054,18 @@ let allLyrics = false, lyricsKey = null, lyricsRequest = null, lyricCues = [], a
 const playerFont = $("#player-font");
 playerFont.value = LS.get("playerFont", "serif");
 if (!playerFont.value) playerFont.value = "serif";
-fullPlayer.dataset.font = playerFont.value;
+fullPlayer.dataset.font = playerFont.dataset.font = playerFont.value;
 playerFont.onchange = () => {
-  fullPlayer.dataset.font = playerFont.value;
+  fullPlayer.dataset.font = playerFont.dataset.font = playerFont.value;
   LS.set("playerFont", playerFont.value);
 };
 const transitionSelect = $("#lyric-transition");
 transitionSelect.value = LS.get("lyricTransition", "slide");
 if (!transitionSelect.value) transitionSelect.value = "slide";
-transitionSelect.onchange = () => LS.set("lyricTransition", transitionSelect.value);
+transitionSelect.onchange = () => {
+  LS.set("lyricTransition", transitionSelect.value);
+  previewLyrics();
+};
 const wordLyricTransitions = new Set(["typewriter", "karaoke"]);
 const lyricWordSegmenter = typeof Intl.Segmenter === "function"
   ? new Intl.Segmenter(undefined, { granularity: "word" }) : null;
@@ -1094,24 +1089,46 @@ function appendLyricWords(row, text) {
   }
 }
 
+const lyricSample = $("#lyric-sample");
+const lyricSampleText = lyricSample.textContent;
+const replayPreview = $("#preview-replay");
+function previewLyrics() {
+  const transition = transitionSelect.value;
+  lyricSample.getAnimations({ subtree: true }).forEach((animation) => animation.cancel());
+  lyricSample.textContent = lyricSampleText;
+  replayPreview.hidden = playerMotionPreference.matches || transition === "none";
+  if (replayPreview.hidden) return;
+  if (!wordLyricTransitions.has(transition)) {
+    const start = {
+      slide: { transform: "translateY(1em)", opacity: 0 },
+      fade: { opacity: .25 },
+      pop: { transform: "translateY(.12em) scale(.86)", opacity: .35 },
+    };
+    return lyricSample.animate([start[transition], { transform: "none", opacity: 1 }],
+      { duration: 300, easing: "ease-out" });
+  }
+  lyricSample.replaceChildren();
+  appendLyricWords(lyricSample, lyricSampleText);
+  const typing = transition === "typewriter";
+  const duration = typing ? 100 : 600;
+  [...lyricSample.children].forEach((word, i) => {
+    const frames = typing ? [{ opacity: 0 }, { opacity: 1 }] : [{ color: "var(--tx)" }, { color: "var(--a)" }];
+    word.animate(frames, { delay: i * duration, duration: typing ? 1 : duration, fill: "backwards" });
+  });
+}
+replayPreview.onclick = previewLyrics;
+playerMotionPreference.addEventListener("change", previewLyrics);
+replayPreview.hidden = playerMotionPreference.matches || transitionSelect.value === "none";
+
 function renderLyricWindow(index, transition = "none") {
   const previous = lyricCues.findLastIndex((cue, position) => position < index && cue.row);
   const next = lyricCues.findIndex((cue, position) => position > index && cue.row);
-  const positions = [previous, index, next];
-  if (!allLyrics && matchMedia("(max-width: 700px) and (min-height: 740px) and (orientation: portrait)").matches) {
-    positions.unshift(lyricCues.findLastIndex((cue, i) => i < previous && cue.row));
-    if (next >= 0) positions.push(lyricCues.findIndex((cue, i) => i > next && cue.row));
-  }
-  const rows = positions.map((position) => lyricCues[position]?.row).filter(Boolean);
+  const rows = [previous, index, next].map((position) => lyricCues[position]?.row).filter(Boolean);
   const oldPositions = transition === "slide" ? new Map([...lyricsList.children].filter((row) => !row.hidden)
     .map((row) => [row, row.getBoundingClientRect().top])) : null;
   for (const row of lyricsList.children) {
     row.getAnimations().forEach((animation) => animation.cancel());
     row.hidden = !allLyrics && !rows.includes(row);
-  }
-  if (!allLyrics) {
-    const current = lyricCues[index]?.row;
-    lyricsList.scrollTop = current ? current.offsetTop + (current.offsetHeight - lyricsList.clientHeight) / 2 : 0;
   }
   if (transition === "pop") {
     lyricCues[index]?.row?.animate(
@@ -1165,7 +1182,7 @@ function toggleAllLyrics() {
   lyricsList.classList.toggle("all-lyrics", allLyrics);
   renderLyricWindow(activeLyric);
   const row = lyricCues[activeLyric]?.row;
-  if (allLyrics && row) lyricsList.scrollTop = row.offsetTop - lyricsList.clientHeight / 3;
+  lyricsList.scrollTop = allLyrics && row ? row.offsetTop - lyricsList.clientHeight / 3 : 0;
 }
 
 lyricsList.ondblclick = toggleAllLyrics;
@@ -1596,7 +1613,7 @@ let VW = 0,
   VK = 1;
 function resizeViz() {
   const r = vz.getBoundingClientRect();
-  VK = Math.min(devicePixelRatio || 1, 2);
+  VK = Math.min(devicePixelRatio || 1, 1.5, 1600 / Math.max(1, r.width, r.height));
   VW = vz.width = (r.width * VK) | 0;
   vz.height = (r.height * VK) | 0;
 }
@@ -1628,9 +1645,7 @@ function drawViz(d, t) {
     h = vz.height,
     c = vc;
   c.clearRect(0, 0, w, h);
-  const M = TH[S.theme].viz,
-    mode = M[S.viz % M.length];
-  if (mode === "off") return;
+  const mode = TH[S.theme].viz[S.viz];
   const f = d.f,
     cx = w / 2,
     cy = h / 2,
@@ -1686,7 +1701,7 @@ function drawViz(d, t) {
     }
     c.shadowBlur = 0;
   } else if (mode === "bars") {
-    // spotify: rounded bars in the band under the cover
+    // Rounded bars along the lower edge of the player.
     const top = h * band,
       mh = h - top - 2 * VK,
       N = Math.max(8, Math.min(34, Math.round(w / (5 * VK)))),
@@ -1745,20 +1760,9 @@ function drawViz(d, t) {
   }
 }
 
-/* ---------- main loop ---------- */
-// Mirror the selected renderer without analysing or drawing the spectrum twice.
-const focusCanvas = $("#focus-viz");
-const focusContext = focusCanvas.getContext("2d");
-const focusGlow = $("#focus-glow");
-let glowLevel = 0;
-function drawFocus(signal) {
-  if (focusCanvas.width !== VW || focusCanvas.height !== vz.height) {
-    focusCanvas.width = VW;
-    focusCanvas.height = vz.height;
-  }
-  focusContext.globalCompositeOperation = "copy";
-  focusContext.drawImage(vz, 0, 0);
-
+const vizBlob = $("#viz-blob");
+let blobLevel = 0;
+function drawBlob(signal) {
   // RMS follows the music, with a faster attack and a softer release.
   let power = 0;
   for (const sample of signal.w) power += ((sample - 128) / 128) ** 2;
@@ -1766,31 +1770,27 @@ function drawFocus(signal) {
   // The Web Audio graph already receives the element volume. The existing
   // fallback signal (including iOS) needs the volume applied explicitly.
   const level = au.paused || muted || !S.vol ? 0 : Math.min(1, rms * 4) * (an ? 1 : S.vol);
-  glowLevel += (level - glowLevel) * (level > glowLevel ? .28 : .07);
-  focusGlow.style.transform = `scale(${(.66 + glowLevel * 1.22).toFixed(3)})`;
+  blobLevel += (level - blobLevel) * (level > blobLevel ? .23 : .065);
+  vizBlob.style.transform = `scale(${(.68 + blobLevel * 1.08).toFixed(3)})`;
 }
-const frame$ = $("#cframe");
-let lastSx = 0;
+
+/* ---------- main loop ---------- */
 function frame(t) {
   requestAnimationFrame(frame);
   if (document.hidden) return;
   if (!lyricsList.hidden && !allLyrics && wordLyricTransitions.has(lyricsList.dataset.transition)) {
     updateLyricLine(au.currentTime);
   }
+  const theme = TH[S.theme];
+  const mode = theme.viz[S.viz];
+  const showViz = fullPlayer.open && mode !== "off" && !playerMotionPreference.matches;
+  if (!showViz && !theme.city) return;
   const d = signal(t);
   E += (d.bass - E) * 0.25;
-  if (TH[S.theme].city && !REDUCED) drawBg(t, E);
-  if (VW && vz.height && !playerMotionPreference.matches) {
-    drawViz(d, t);
-    if (focusToggle.checked && TH[S.theme].viz[S.viz] !== "off") drawFocus(d);
-  }
-  if (S.theme === "cyberpunk") {
-    const sx = Math.round(E * E * 7 * 10) / 10;
-    if (Math.abs(sx - lastSx) > 0.2) {
-      lastSx = sx;
-      frame$.style.setProperty("--sx", sx + "px");
-    }
-  }
+  if (theme.city && !playerMotionPreference.matches) drawBg(t, E);
+  if (!showViz) return;
+  if (mode === "blob") drawBlob(d);
+  else if (VW && vz.height) drawViz(d, t);
 }
 
 /* ---------- offline storage ---------- */
@@ -2537,11 +2537,11 @@ for (const header of $$("#page-library .library > .page-head, #page-explore > .p
   header.after(browseLinks.cloneNode(true));
 }
 
-// Channel details can be opened from either browse list. Keep the entry
+// Channel details can be opened from any browse list. Keep the entry
 // position only for that trip, so a direct link still leads back to Discover.
 let channelOrigin;
-$("#explore-content").addEventListener("click", (event) => {
-  const link = event.target.closest('a[href^="#explore/"]');
+pageMain.addEventListener("click", (event) => {
+  const link = event.target.closest(':is(#list, #explore-content) a[href^="#explore/"]');
   if (!link || event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   channelOrigin = { route: pageRoute(), detail: link.hash.slice(1), y: scrollY };
 });
@@ -2562,10 +2562,10 @@ function showPage(focus = false) {
   const returnY = channelOrigin?.route === route ? channelOrigin.y : 0;
   if (channelOrigin?.detail !== route) channelOrigin = undefined;
   if (page === "explore") {
-    const fromFeed = channelOrigin?.route === "explore";
+    const origin = channelOrigin?.route || "explore/~channels";
     const back = $("#explore-back");
-    back.href = fromFeed ? "#explore" : "#explore/~channels";
-    back.textContent = fromFeed ? "← For You" : "← Discover channels";
+    back.href = "#" + origin;
+    back.textContent = "← " + (origin === "library" ? "Library" : origin === "explore" ? "For You" : "Discover channels");
   }
   if (page === "profile") renderProfile();
   renderCommunityPage(page);

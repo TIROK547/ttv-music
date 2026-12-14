@@ -15,8 +15,9 @@ It includes a searchable player, public Explore playlists, optional accounts, an
 - Next track is preloaded, so songs change without a wait
 - Search, sort, track likes and like counts, shuffle, repeat, keyboard shortcuts, lock-screen controls
 - Open the full-screen player from the dock or the current track
-- Use the **Lyrics** and **Focus** buttons in the full-screen player separately or together. Tap in Focus to reveal the controls for five seconds. With the visualizer on, Focus mirrors the visualizer behind the cover and adds a glow that changes with the sound level. Devices without audio analysis use the existing fallback animation and volume setting. Reduced motion keeps the glow still.
-- Choose a player and lyrics font and a lyrics transition in **Settings → Playback**. Persian text retains Vazirmatn. Double-click synced lyrics to read the full text.
+- Use **Lyrics** and **Focus** separately or together in the full-screen player. Tap in Focus to reveal the controls for five seconds. Double-click synced lyrics to read the full text.
+- In **Settings → Playback**, choose a title font, preview lyrics transitions, or select a visualizer. Title fonts leave the original lyrics typography and Persian Vazirmatn text intact.
+- Visualizers appear behind the full-screen player. Choose **Blob** for a soft glow that grows with the sound level. Devices without audio analysis use the fallback animation and volume setting. Reduced motion keeps the glow still.
 - Each channel playlist has its own search, sort order and Liked filter. Start a track there to play from that selection. Filters are kept for the current page session, independently of the Library.
 - Track menu for Play next, Download, sharing, and blacklisting a song or its singer. Manage the blacklist in **Settings → Playlist**.
 - Playback settings for a sleep timer and a 0–15 second crossfade

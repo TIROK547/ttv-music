@@ -143,7 +143,6 @@
                 <img id="idle-art" alt="" width="40" height="40">
                 <img id="cover" alt="" width="256" height="256" hidden>
               </div>
-              <canvas id="viz" aria-hidden="true"></canvas>
               <button type="button" class="art-expand" id="art-expand" aria-label="Open full-screen player" aria-haspopup="dialog" aria-controls="full-player"><span data-ic="expand"></span></button>
             </div>
             <div class="now-details">
@@ -272,16 +271,78 @@
 
         <section class="subpage" id="page-settings" aria-labelledby="settings-title" hidden>
           <header class="page-head"><div><h1 id="settings-title" tabindex="-1">Settings</h1><p>Customize your player, playlist, and storage.</p></div></header>
-          <nav class="settings-tabs" aria-label="Settings sections">
-            <button type="button" aria-pressed="true" data-setting="appearance">Appearance</button>
-            <button type="button" aria-pressed="false" data-setting="playback">Playback</button>
-            <button type="button" aria-pressed="false" data-setting="playlist">Playlist</button>
-            <button type="button" aria-pressed="false" data-setting="storage">Storage</button>
-            <button type="button" aria-pressed="false" data-setting="account" hidden>Account</button>
+          <nav class="settings-nav" aria-label="Settings sections">
+            <button type="button" aria-pressed="true" data-setting="playback"><span data-ic="controls"></span>Playback</button>
+            <button type="button" aria-pressed="false" data-setting="appearance"><span data-ic="theme"></span>Theme</button>
+            <button type="button" aria-pressed="false" data-setting="playlist"><span data-ic="playlist"></span>Playlist</button>
+            <button type="button" aria-pressed="false" data-setting="storage"><span data-ic="storage"></span>Storage</button>
+            <button type="button" aria-pressed="false" data-setting="account" hidden><span data-ic="profile"></span>Account</button>
           </nav>
-          <div data-settings-panel="appearance">
+          <div data-settings-panel="playback">
+            <section class="settings-section" aria-labelledby="playback-title">
+              <h2 id="playback-title">Audio</h2>
+              <div class="crossfade-controls">
+                <label for="crossfade"><span data-ic="sound"></span>Crossfade</label>
+                <output id="crossfade-value" for="crossfade">Off</output>
+                <input type="range" id="crossfade" min="0" max="15" step="1" value="0">
+              </div>
+              <p id="crossfade-note" hidden>Crossfade is unavailable in this browser.</p>
+              <div class="timer-controls">
+                <label for="sleep-length"><span data-ic="moon"></span>Sleep timer</label>
+                <select id="sleep-length">
+                  <option value="5">5 min</option>
+                  <option value="10">10 min</option>
+                  <option value="15">15 min</option>
+                  <option value="30" selected>30 min</option>
+                  <option value="45">45 min</option>
+                  <option value="60">60 min</option>
+                  <option value="90">90 min</option>
+                  <option value="120">120 min</option>
+                </select>
+                <button type="button" class="btn primary" id="sleep-start" aria-label="Start timer">Start</button>
+                <output id="sleep-remaining" aria-live="off" hidden></output>
+                <button type="button" class="btn" id="sleep-cancel" aria-label="Cancel timer" hidden>Cancel</button>
+              </div>
+              <p id="sleep-status" role="status"></p>
+            </section>
+            <section class="settings-section" aria-labelledby="player-settings-title">
+              <h2 id="player-settings-title">Player &amp; lyrics</h2>
+              <div class="preference-row">
+                <label for="visualizer-mode">Visualizer</label>
+                <select id="visualizer-mode"></select>
+              </div>
+              <div class="preference-row">
+                <label for="player-font">Title font</label>
+                <select id="player-font" aria-label="Player title font">
+                  <option value="serif">Playfair Display</option>
+                  <option value="sans">DM Sans</option>
+                  <option value="system">System</option>
+                  <option value="mono">Monospace</option>
+                </select>
+              </div>
+              <div class="preference-row">
+                <label for="lyric-transition">Lyrics transition</label>
+                <select id="lyric-transition" aria-label="Lyrics transition">
+                  <option value="slide">Slide</option>
+                  <option value="fade">Fade</option>
+                  <option value="pop">Pop</option>
+                  <option value="typewriter">Typewriter</option>
+                  <option value="karaoke">Karaoke</option>
+                  <option value="none">None</option>
+                </select>
+              </div>
+              <div id="lyric-preview">
+                <div>
+                  <strong id="lyric-sample">Under the blue hour</strong>
+                  <span lang="fa" dir="rtl">زیر آسمان آبی</span>
+                </div>
+                <button type="button" class="ib" id="preview-replay" aria-label="Replay lyrics transition"><span data-ic="replay"></span></button>
+              </div>
+            </section>
+          </div>
+          <div data-settings-panel="appearance" hidden>
           <section class="settings-section" aria-labelledby="theme-title">
-            <h2 id="theme-title">Theme</h2>
+            <h2 id="theme-title">Appearance</h2>
             <div class="seg" role="group" aria-labelledby="theme-title">
               <button data-th="dark" aria-pressed="false"><i></i>Dark</button>
               <button data-th="light" aria-pressed="false"><i></i>Light</button>
@@ -309,64 +370,30 @@
             </ul>
           </section>
           </div>
-          <div data-settings-panel="playback" hidden>
-          <section class="settings-section" aria-labelledby="playback-title">
-            <h2 id="playback-title">Playback</h2>
-            <div class="playback-setting">
-              <label for="player-font">Player and lyrics font</label>
-              <select id="player-font" aria-describedby="player-font-hint">
-                <option value="serif">Playfair Display</option>
-                <option value="sans">DM Sans</option>
-                <option value="system">System</option>
-                <option value="mono">Monospace</option>
-              </select>
-              <p id="player-font-hint">Persian text always uses Vazirmatn.</p>
-            </div>
-            <div class="playback-setting">
-              <label for="lyric-transition">Lyrics transition</label>
-              <select id="lyric-transition">
-                <option value="slide">Slide</option>
-                <option value="fade">Fade</option>
-                <option value="pop">Pop</option>
-                <option value="typewriter">Typewriter</option>
-                <option value="karaoke">Karaoke</option>
-                <option value="none">None</option>
-              </select>
-            </div>
-            <div class="playback-setting">
-              <label for="sleep-length">Sleep timer</label>
-              <div class="setting-controls">
-                <select id="sleep-length">
-                  <option value="5">5 minutes</option>
-                  <option value="10">10 minutes</option>
-                  <option value="15">15 minutes</option>
-                  <option value="30" selected>30 minutes</option>
-                  <option value="45">45 minutes</option>
-                  <option value="60">60 minutes</option>
-                  <option value="90">90 minutes</option>
-                  <option value="120">120 minutes</option>
-                </select>
-                <button type="button" class="btn" id="sleep-start">Start timer</button>
-                <button type="button" class="btn" id="sleep-cancel" hidden>Cancel timer</button>
-              </div>
-              <p id="sleep-status" role="status">Playback pauses when the timer ends.</p>
-              <output id="sleep-remaining" aria-live="off" hidden></output>
-            </div>
-            <div class="playback-setting">
-              <label for="crossfade">Crossfade</label>
-              <div class="crossfade-controls">
-                <input type="range" id="crossfade" min="0" max="15" step="1" value="0">
-                <output id="crossfade-value" for="crossfade">Off</output>
-              </div>
-              <p id="crossfade-note" hidden>Crossfade is unavailable in this browser.</p>
-            </div>
+          <div data-settings-panel="playlist" hidden>
+          <section class="settings-section" aria-labelledby="channels-title">
+            <h2 id="channels-title">Playlist channels</h2>
+            <p id="channel-hint">Choose which followed channels are included in your library.</p>
+            <div id="channel-options" role="group" aria-labelledby="channels-title" aria-describedby="channel-hint"></div>
+            <p id="channel-note" role="status"></p>
+            <a class="btn" href="#explore/~channels">Discover channels</a>
+          </section>
+          <section class="settings-section" aria-labelledby="archive-title">
+            <h2 id="archive-title">Channel downloads</h2>
+            <ul id="archive-links" aria-labelledby="archive-title"></ul>
+            <p id="archive-empty" hidden>No featured channels have a ZIP ready yet.</p>
+          </section>
+          <section class="settings-section" aria-labelledby="blacklist-title">
+            <h2 id="blacklist-title" tabindex="-1">Blacklist</h2>
+            <p id="blacklist-empty">No songs or singers blacklisted. Use a track’s action menu to add one.</p>
+            <ul class="collection-list" id="blacklist-list"></ul>
           </section>
           </div>
           <div data-settings-panel="storage" hidden>
           <section class="settings-section" aria-labelledby="offline-title">
             <h2 id="offline-title">Offline storage</h2>
             <p id="cache-usage" role="status">Checking cached files…</p>
-            <div class="playback-setting">
+            <div class="preference-row">
               <label for="cache-limit">Audio cache limit</label>
               <select id="cache-limit" aria-describedby="cache-hint" disabled>
                 <option value="500000000">500 MB</option>
@@ -378,33 +405,14 @@
                 <option value="20000000000">20 GB</option>
                 <option value="Infinity">No limit</option>
               </select>
-              <p id="cache-hint">Audio is saved as you listen. Lowering the limit removes the least-played audio first. Browser storage limits still apply.</p>
-               <p id="cache-status" role="status" hidden></p>
             </div>
+            <p id="cache-hint">Audio is saved as you listen. Lowering the limit removes the least-played audio first. Browser storage limits still apply.</p>
+            <p id="cache-status" role="status" hidden></p>
             <div class="playback-setting">
               <button type="button" class="btn" id="clear-cache">Clear cache</button>
               <p>Remove saved audio, cover art, lyrics, and library copies from this device. Your settings and listening history are kept.</p>
               <p id="clear-cache-status" role="status" hidden></p>
             </div>
-          </section>
-          </div>
-          <div data-settings-panel="playlist" hidden>
-          <section class="settings-section" aria-labelledby="channels-title">
-            <h2 id="channels-title">Playlist channels</h2>
-            <p id="channel-hint">Choose which followed channels are included in your library.</p>
-            <div id="channel-options" role="group" aria-labelledby="channels-title" aria-describedby="channel-hint"></div>
-            <p id="channel-note" role="status"></p>
-            <a class="btn" href="#explore/~channels">Discover channels</a>
-          </section>
-          <section class="settings-section" aria-labelledby="archive-title">
-            <h2 id="archive-title">Featured channel downloads</h2>
-            <ul id="archive-links" aria-labelledby="archive-title"></ul>
-            <p id="archive-empty" hidden>No featured channels have a ZIP ready yet.</p>
-          </section>
-          <section class="settings-section" aria-labelledby="blacklist-title">
-            <h2 id="blacklist-title" tabindex="-1">Blacklist</h2>
-            <p id="blacklist-empty">No songs or singers blacklisted. Use a track’s action menu to add one.</p>
-            <ul class="collection-list" id="blacklist-list"></ul>
           </section>
           </div>
           <section class="settings-section account-content" data-settings-panel="account" aria-labelledby="account-settings-title" hidden>
@@ -447,7 +455,10 @@
       </div>
     </section>
     <dialog id="full-player" aria-labelledby="full-player-title">
-      <div id="focus-effects" aria-hidden="true"><div id="focus-glow"></div><canvas id="focus-viz"></canvas></div>
+      <div id="player-effects" aria-hidden="true">
+        <canvas id="viz"></canvas>
+        <div id="viz-blob"></div>
+      </div>
       <div class="full-player-content">
         <header class="dialog-head player-bar">
           <form method="dialog"><button class="ib round" aria-label="Minimize full-screen player" autofocus><span data-ic="minimize"></span></button></form>
@@ -483,6 +494,14 @@
       <button type="button" id="track-share"><span data-ic="share"></span>Share</button>
       <a id="track-telegram" target="_blank" rel="noopener noreferrer" hidden><span data-ic="telegram"></span>View in Telegram</a>
       <button type="button" id="track-blacklist"><span data-ic="block"></span>Blacklist song</button>
+    </dialog>
+    <dialog class="action-dialog" id="unfollow-dialog" aria-labelledby="unfollow-title" aria-describedby="unfollow-description">
+      <h2 id="unfollow-title"></h2>
+      <p id="unfollow-description">All tracks from this channel will leave your Library.</p>
+      <form method="dialog" class="collection-actions">
+        <button class="btn" value="cancel" autofocus>Cancel</button>
+        <button class="btn primary" value="unfollow">Unfollow</button>
+      </form>
     </dialog>
     <dialog class="action-dialog" id="followers-dialog" aria-labelledby="followers-title">
       <header class="dialog-head"><h2 id="followers-title">Followers</h2>
