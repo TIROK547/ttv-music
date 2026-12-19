@@ -20,7 +20,7 @@ from avatars import avatar_response, read_avatar
 
 COOKIE = "ttv_session"
 SESSION_SECONDS = 30 * 86400
-PRIVACY_POLICY_VERSION = "2026-12-07"
+PRIVACY_POLICY_VERSION = "2026-12-19"
 SITE_URL = os.getenv("SITE_URL", "").rstrip("/")
 MAIL_KEY = os.getenv("RESEND_API_KEY", "")
 MAIL_FROM = os.getenv("RECOVERY_FROM", "")
@@ -208,9 +208,12 @@ def same_origin(request: Request):
     if request.method in {"GET", "HEAD"}:
         return
     origin = request.headers.get("origin")
+    allowed = {SITE_URL or str(request.base_url).rstrip("/")}
+    if alternate := os.getenv("ALTERNATE_SITE_URL"):
+        allowed.add(alternate.rstrip("/"))
     if (request.headers.get("x-ttv-request") != "1"
             or request.headers.get("sec-fetch-site") not in {None, "same-origin"}
-            or (origin and origin != (SITE_URL or str(request.base_url).rstrip("/")))):
+            or (origin and origin not in allowed)):
         raise HTTPException(403, "This action must come from the music site.")
 
 
@@ -241,6 +244,9 @@ async def limit(request, db, action, maximum, subject=None):
     peer = request.client.host if request.client else "unknown"
     if os.getenv("VERCEL") == "1":
         peer = request.headers.get("x-vercel-forwarded-for", peer).split(",")[0].strip()
+    elif os.getenv("RAILWAY_SERVICE_ID"):
+        # Auth limits use only Railway's own remote-address header.
+        peer = request.headers.get("x-real-ip", peer)
     keys = [(f"{action}:ip:{digest(peer)}", maximum)]
     if subject:
         keys.append((f"{action}:user:{digest(str(subject))}", max(3, maximum // 2)))

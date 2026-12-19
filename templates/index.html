@@ -43,6 +43,7 @@
           <a href="#library"><span data-ic="library"></span>Library</a>
           <a href="#explore"><span data-ic="spark"></span>For You</a>
           <a href="#explore/~channels"><span data-ic="explore"></span>Discover</a>
+          <a href="#explore/~playlists"><span data-ic="playlist"></span>Playlists</a>
           <a href="#profile"><span data-ic="profile"></span>Profile</a>
           <a href="#notifications" id="notifications-nav" hidden><span data-ic="bell"></span>Notifications<span id="notifications-badge" hidden></span></a>
           <a href="#settings"><span data-ic="settings"></span>Settings</a>
@@ -68,6 +69,10 @@
           <section class="home-section" aria-labelledby="home-library-title" hidden>
             <div class="home-section-head"><h2 id="home-library-title">Your library</h2><a href="#library">View library</a></div>
             <div id="home-library"></div>
+          </section>
+          <section class="home-section" id="home-playlists-section" aria-labelledby="home-playlists-title" hidden>
+            <div class="home-section-head"><h2 id="home-playlists-title">Public playlists</h2><a href="#explore/~playlists">All playlists</a></div>
+            <div id="home-playlists"></div>
           </section>
           <section class="home-section" aria-labelledby="home-channels-title" hidden>
             <div class="home-section-head"><h2 id="home-channels-title">Channels</h2><a href="#explore/~channels">Discover channels</a></div>
@@ -137,6 +142,7 @@
           <section class="now-panel" aria-labelledby="now-title">
             <div class="now-heading">
               <h2 id="now-title">Now playing</h2>
+              <button type="button" class="ib current-menu" aria-label="More actions for current track" aria-haspopup="dialog" aria-controls="track-menu" disabled><span data-ic="more"></span></button>
             </div>
             <div class="stage">
               <div id="cframe"><span data-ic="note"></span>
@@ -158,6 +164,7 @@
                 <div class="np-actions">
                   <a class="chip" id="np-download" aria-label="Download" href="#" download><span data-ic="dl"></span>Download</a>
                   <button type="button" class="chip" id="player-share" aria-label="Share" aria-haspopup="dialog" disabled><span data-ic="share"></span>Share</button>
+                  <button type="button" class="chip current-menu" aria-label="More actions for current track" aria-haspopup="dialog" aria-controls="track-menu" disabled><span data-ic="more"></span></button>
                 </div>
               </div>
               <section id="lyrics-panel" class="lyrics-panel" aria-label="Lyrics" hidden>
@@ -182,6 +189,18 @@
           <label class="search" id="explore-search" hidden><span data-ic="search"></span>
             <input id="explore-q" type="search" placeholder="Search channels" autocomplete="off" aria-label="Search all channels">
           </label>
+          <div class="library-tools" id="mix-tools" hidden>
+            <label class="search"><span data-ic="search"></span>
+              <input id="mix-q" type="search" placeholder="Search playlists" aria-label="Search playlists" autocomplete="off">
+            </label>
+            <select id="mix-kind" aria-label="Playlist category">
+              <option value="">All playlists</option>
+              <option value="artist">Artists</option>
+              <option value="genre">Genres</option>
+              <option value="decade">Decades</option>
+              <option value="mix">Versions</option>
+            </select>
+          </div>
           <div id="channel-summary" hidden></div>
           <div class="library-tools" id="playlist-tools" hidden>
             <label class="search"><span data-ic="search"></span>
@@ -489,11 +508,22 @@
     </dialog>
     <dialog id="track-menu" aria-label="Track actions">
       <p class="track-menu-title" id="track-menu-title" dir="auto"></p>
-      <button type="button" id="queue-next" autofocus><span data-ic="next"></span><span id="queue-next-label">Play next</span></button>
-      <a id="track-download" download><span data-ic="dl"></span>Download</a>
-      <button type="button" id="track-share"><span data-ic="share"></span>Share</button>
-      <a id="track-telegram" target="_blank" rel="noopener noreferrer" hidden><span data-ic="telegram"></span>View in Telegram</a>
-      <button type="button" id="track-blacklist"><span data-ic="block"></span>Blacklist song</button>
+      <div id="track-actions">
+        <button type="button" id="queue-next" autofocus><span data-ic="next"></span><span id="queue-next-label">Play next</span></button>
+        <a id="track-download" download><span data-ic="dl"></span>Download</a>
+        <button type="button" id="track-share"><span data-ic="share"></span>Share</button>
+        <a id="track-telegram" target="_blank" rel="noopener noreferrer" hidden><span data-ic="telegram"></span>View in Telegram</a>
+        <button type="button" id="track-view" aria-controls="track-platforms" aria-expanded="false" hidden><span data-ic="note"></span>View in…<span data-ic="right"></span></button>
+        <button type="button" id="track-blacklist"><span data-ic="block"></span>Blacklist song</button>
+      </div>
+      <div id="track-platforms" hidden>
+        <button type="button" id="track-back"><span data-ic="left"></span>Back</button>
+        <a id="track-apple" target="_blank" rel="noopener noreferrer"><span data-ic="appleMusic"></span>Apple Music</a>
+        <a id="track-spotify" target="_blank" rel="noopener noreferrer"><span data-ic="spotify"></span>Spotify</a>
+        <a id="track-soundcloud" target="_blank" rel="noopener noreferrer"><span data-ic="soundcloud"></span>SoundCloud</a>
+        <a id="track-youtube-music" target="_blank" rel="noopener noreferrer"><span data-ic="youtubeMusic"></span>YouTube Music</a>
+        <a id="platform-telegram" target="_blank" rel="noopener noreferrer" hidden><span data-ic="telegram"></span>Telegram</a>
+      </div>
     </dialog>
     <dialog class="action-dialog" id="unfollow-dialog" aria-labelledby="unfollow-title" aria-describedby="unfollow-description">
       <h2 id="unfollow-title"></h2>

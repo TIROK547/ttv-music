@@ -1,0 +1,15 @@
+.env*
+.git
+.venv
+.vercel
+.netlify
+.wrangler
+**/__pycache__
+**/*.session*
+screenshots
+supabase
+tests
+dist
+deploy
+data
+*.md

@@ -20,6 +20,7 @@ from telethon.tl.types import Channel, ChatInviteAlready
 
 import accounts
 import app
+from library import OfficialMetadata
 from scripts import collect
 from scripts.sync_library import StoredObject, purge_deleted_media, sync_channels
 from storage import channel_prefix
@@ -93,6 +94,44 @@ class AccountsTest(unittest.TestCase):
         result = self.client.request(method, path, json=body, headers=headers, follow_redirects=False)
         self.assertEqual(result.status_code, status, result.text[:500])
         return result
+
+    def test_catalog_versions_respect_access_and_track_changes(self):
+        owner, _ = self.sign_up("owner")
+        gen = self.db.execute("""
+            insert into music.channels (id, owner_id, status, visibility) values (%s,%s,'approved','private')
+            returning generation
+        """, (self.channel, owner)).fetchone()[0]
+        self.db.execute("insert into music.imports(generation,title) values(%s,'Playlist')", (gen,))
+        data = {"id": 8, "title": "First", "artist": "Artist", "duration": 12, "size": 20,
+                "date": "2026-01-02", "ext": ".mp3", "cover": False}
+        self.db.execute("insert into music.import_tracks(generation,id,data) values(%s,8,%s)",
+                        (gen, json.dumps(data)))
+        path = "/api/catalog"
+        first = self.request("GET", path, 200)
+        part = first.json()["parts"][self.channel]
+        headers = {"If-None-Match": first.headers["etag"], "X-Catalog-Parts": part}
+        with patch.object(app, "read_tracks", new_callable=AsyncMock) as read:
+            self.assertEqual(self.request("GET", path, 304, headers=headers).content, b"")
+            self.assertEqual(self.request("GET", path, 200).json()["tracks"][0]["title"], "First")
+            self.db.execute("update music.channels set title='New name' where generation=%s", (gen,))
+            delta = self.request("GET", path, 200, headers=headers).json()
+            self.assertEqual(delta["unchanged"], [self.channel])
+            self.assertEqual(delta["tracks"], [])
+            read.assert_not_awaited()
+        self.db.execute("""update music.import_tracks set data=jsonb_set(data,'{title}','"Second"')
+                           where generation=%s""", (gen,))
+        changed = self.request("GET", path, 200, headers=headers).json()
+        self.assertEqual(changed["tracks"][0]["title"], "Second")
+        self.as_user()
+        guest = self.request("GET", path, 200, headers=headers)
+        self.assertNotIn(self.channel, guest.text)
+        self.assertNotIn(part, guest.text)
+        self.assertIn("no-store", guest.headers["cache-control"])
+
+    def test_alternate_origin_is_exact(self):
+        with patch.dict(os.environ, {"ALTERNATE_SITE_URL": "https://player.example"}):
+            for origin, status in [("https://player.example", 401), ("https://player.example.bad", 403)]:
+                self.request("POST", "/api/account/activity", status, headers={**HEADERS, "Origin": origin})
 
     def test_signup_confirmation_optional_email_and_admin_access(self):
         body = {"username": self.prefix + "owner", "password": PASSWORD,
@@ -657,10 +696,11 @@ class AccountsTest(unittest.TestCase):
         tg.iter_messages = list_messages
         tg.get_messages = AsyncMock(side_effect=lambda entity, ids: messages[ids])
 
-        async def discover():
+        async def discover(seed=False):
             async with await psycopg.AsyncConnection.connect(TEST_DB, autocommit=True, row_factory=dict_row) as db:
                 row = {"id": self.channel, "generation": channel}
-                await collect.seed_import(db, storage, row, prefix)
+                if seed:
+                    await collect.seed_import(db, storage, row, prefix)
                 await collect.discover_page(tg, db, storage, row, entity, prefix, asyncio.get_running_loop().time() + 10)
 
         async def transfer():
@@ -673,10 +713,16 @@ class AccountsTest(unittest.TestCase):
 
         tg.download_media = AsyncMock(side_effect=download)
         with patch.object(collect, "download_telegram_media", AsyncMock(return_value=b"telegram-thumbnail")):
-            self.client.portal.call(discover)
+            self.client.portal.call(discover, True)
         tracks = self.request("GET", "/api/catalog", 200).json()["tracks"]
         self.assertEqual(len(tracks), 3)
         self.assertTrue(all(track["cover"] and not track["ready"] for track in tracks))
+        with patch.object(collect, "SCAN_PAGE", 3):
+            self.client.portal.call(discover)
+            snapshot = self.db.execute("select scan_started, scan_before from music.imports where generation=%s",
+                                       (channel,)).fetchone()
+            self.assertEqual(snapshot, (None, 0))
+            self.assertEqual(len(self.request("GET", "/api/catalog", 200).json()["tracks"]), 3)
         stream = f"/api/media/stream/8?channel={self.channel}"
         availability = f"/api/media/availability/8?channel={self.channel}"
         self.request("GET", stream, 409)
@@ -697,6 +743,61 @@ class AccountsTest(unittest.TestCase):
         self.assertIn("/avatar/1.jpg?", self.request("GET", photo, 307).headers["location"])
         tracks = self.request("GET", "/api/catalog", 200).json()["tracks"]
         self.assertEqual({track["id"] for track in tracks if track["ready"]}, {8})
+
+        async def enrich():
+            async with await psycopg.AsyncConnection.connect(TEST_DB, autocommit=True, row_factory=dict_row) as db:
+                await collect.enrich_tracks(db, storage)
+
+        match = OfficialMetadata(title="Correct title", artist="Correct credit", recording_id=str(uuid4()),
+                                 groups=(str(uuid4()),))
+        with patch.object(collect, "find_recording", return_value=match) as lookup, \
+                patch.object(collect, "recording_links", return_value={}) as links, \
+                patch.object(collect, "front_cover", side_effect=[TimeoutError(), b"official"]) as artwork:
+            self.client.portal.call(enrich)
+            self.client.portal.call(discover)
+            self.client.portal.call(enrich)
+            artwork.assert_awaited_once()
+            song = next(t for t in self.request("GET", "/api/catalog", 200).json()["tracks"] if t["id"] == 8)
+            self.assertEqual((song["title"], song["artist"]), ("Correct title", "Correct credit"))
+            self.assertTrue(song["cover"])
+            self.assertNotIn("official", song)
+            self.db.execute("""
+                update music.import_tracks set data = data - 'metadata_retry_at'
+                where generation = %s and id = 8
+                """, (channel,))
+            self.client.portal.call(enrich)
+            self.client.portal.call(discover)
+            self.client.portal.call(enrich)
+            lookup.assert_awaited_once()
+            self.assertEqual(artwork.await_count, 2)
+            links.assert_awaited_once_with(unittest.mock.ANY, match.recording_id)
+        cover = self.request("GET", f"/api/media/cover/8?channel={self.channel}", 307)
+        self.assertIn(f"/tracks/8-108/official-{match.groups[0]}.jpg?", cover.headers["location"])
+        raw = self.db.execute("select data from music.import_tracks where generation = %s and id = 8",
+                              (channel,)).fetchone()[0]
+        self.assertEqual((raw["title"], raw["artist"]), ("Track 8", "Artist"))
+        self.assertTrue(raw["cover_url"].endswith("/cover.jpg"))
+
+        # Simulate the original JSON written before the collector indexed tags.
+        self.db.execute("""
+            update music.import_tracks set data = data - 'genre' - 'release_year'
+            where generation = %s and id = 8
+            """, (channel,))
+
+        async def index_tags():
+            async with await psycopg.AsyncConnection.connect(TEST_DB, autocommit=True, row_factory=dict_row) as db:
+                await collect.index_public_track(db, storage)
+
+        with patch.object(collect, "stored_music_tags", return_value=("Rock", 1996)) as read_tags:
+            self.client.portal.call(index_tags)
+            read_tags.assert_not_called()
+            self.db.execute("update music.channels set visibility = 'public' where id = %s", (self.channel,))
+            self.client.portal.call(index_tags)
+            self.client.portal.call(discover)
+            self.client.portal.call(index_tags)
+            read_tags.assert_called_once()
+        song = next(t for t in self.request("GET", "/api/catalog", 200).json()["tracks"] if t["id"] == 8)
+        self.assertEqual((song["genre"], song["release_year"]), ("Rock", 1996))
 
         self.db.execute("update music.channels set status = 'rejected' where id = %s", (self.channel,))
         self.assertIsNone(self.db.execute("select 1 from music.imports where generation = %s", (channel,)).fetchone())

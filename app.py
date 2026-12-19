@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import time
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import AnyHttpUrl
+from starlette.datastructures import URL
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 
@@ -77,9 +79,9 @@ ADMIN_PAGE = (BASE / "templates" / "admin.html").read_text(encoding="utf-8")
 PRIVACY_PAGE = (BASE / "templates" / "privacy.html").read_text(encoding="utf-8")
 COOKIE_NOTICE = (BASE / "templates" / "cookie-notice.html").read_text(encoding="utf-8")
 ASSET_VERSION = hashlib.sha256(
-    (PAGE + ADMIN_PAGE + PRIVACY_PAGE + COOKIE_NOTICE + PRIVACY_POLICY_VERSION).encode() + b"".join(
+    (PAGE + LANDING_PAGE + ADMIN_PAGE + PRIVACY_PAGE + COOKIE_NOTICE + PRIVACY_POLICY_VERSION).encode() + b"".join(
         (BASE / "static" / name).read_bytes()
-        for name in ("style.css", "listener.css", "app.js", "community.js", "forms.js", "feed.js", "admin.js", "sw.js", "icon.svg", "icon.png")
+        for name in ("landing.css", "landing-records.js", "style.css", "listener.css", "app.js", "community.js", "forms.js", "feed.js", "admin.js", "sw.js", "icon.svg", "icon.png")
     )
 ).hexdigest()[:12]
 MAX_USERS = max(0, int(os.getenv("MAX_USERS_PER_HOUR", "20")))
@@ -135,9 +137,11 @@ class LibraryCache:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    pool = AsyncConnectionPool(DATABASE_URL, open=False, min_size=0, max_size=5, timeout=5,
+    pool = AsyncConnectionPool(DATABASE_URL, open=False, min_size=1 if os.getenv("RAILWAY_SERVICE_ID") else 0, max_size=5, timeout=5,
                                kwargs={"row_factory": dict_row, "autocommit": True, "prepare_threshold": None}) if DATABASE_URL else None
     app.state.db = pool
+    app.state.track_cache = OrderedDict()
+    app.state.track_locks = [asyncio.Lock() for _ in range(16)]
     app.state.media = PrivateMedia() if pool else None
     async with httpx.AsyncClient(timeout=5) as client:
         app.state.http = client
@@ -147,7 +151,8 @@ async def lifespan(app: FastAPI):
         if pool:
             async with pool:
                 yield
-            app.state.media.client.close()
+            if app.state.media.client is not None:
+                app.state.media.client.close()
         else:
             yield
 
@@ -177,12 +182,22 @@ class UserLimit:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or not MAX_USERS or scope["path"] in {COLLECT_PATH, "/privacy"}:
+        if scope["type"] != "http" or not MAX_USERS or scope["path"] in {COLLECT_PATH, "/privacy", "/healthz"}:
             return await self.app(scope, receive, send)
         h = dict(scope["headers"])
         peer = scope["client"][0] if scope.get("client") else ""
         forwarded = h.get(b"x-vercel-forwarded-for") if ON_VERCEL else None
-        if forwarded:
+        if os.getenv("RAILWAY_SERVICE_ID"):
+            # This counter is a soft capacity limit only. Netlify and Cloudflare
+            # can rotate proxy addresses within a single page of artwork.
+            ip = peer
+            for name in (b"x-nf-client-connection-ip", b"cf-connecting-ip", b"x-real-ip"):
+                try:
+                    ip = str(ipaddress.ip_address(h.get(name, b"").decode("ascii")))
+                    break
+                except ValueError:
+                    continue
+        elif forwarded:
             ip = forwarded.decode().split(",")[0].strip()
         else:
             ip = client_ip(peer, h.get(b"x-forwarded-for", b"").decode())
@@ -211,6 +226,11 @@ class UserLimit:
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
 app.add_middleware(UserLimit)
 app.include_router(api)
+
+
+@app.get("/healthz", include_in_schema=False)
+async def health():
+    return {"ok": True}
 
 
 @app.middleware("http")
@@ -256,19 +276,44 @@ def managed_cache(request, channel, prefix):
     return caches[slot]
 
 
+async def read_tracks(request, generation, track_id):
+    async with account_connection(request) as db:
+        query = "select id, data from music.import_tracks where generation = %s"
+        params = (generation,)
+        if track_id is not None:
+            query += " and id = %s"
+            params += (track_id,)
+        entries = await rows(db, query + " order by id desc", params)
+    return {item["id"]: PublishedTrack.for_player(item["data"]) for item in entries}
+
+
+async def catalog_tracks(request, generation, revision):
+    # Access is checked on every request. Never cache user data or permissions.
+    state = request.app.state
+    async with state.track_locks[hash(generation) % len(state.track_locks)]:
+        cache = state.track_cache
+        hit = cache.get(generation)
+        if hit and hit[0] == revision:
+            cache.move_to_end(generation)
+            return hit[1]
+        tracks = await read_tracks(request, generation, None)
+        cache[generation] = (revision, tracks)
+        cache.move_to_end(generation)
+        while len(cache) > 64:
+            cache.popitem(last=False)
+        return tracks
+
+
 async def managed_library(request, row, track_id=None, *, include_tracks=True):
     channel = row["id"]
     prefix = channel_prefix(channel, row["generation"])
     if row["imported"]:
         tracks = {}
         if include_tracks:
-            async with account_connection(request) as db:
-                query = "select id, data from music.import_tracks where generation = %s"
-                params = (row["generation"],)
-                if track_id is not None:
-                    query += " and id = %s"
-                    params += (track_id,)
-                tracks = {item["id"]: PublishedTrack.model_validate(item["data"]) for item in await rows(db, query, params)}
+            if "revision" in row:
+                tracks = await catalog_tracks(request, row["generation"], row["revision"])
+            else:
+                tracks = await read_tracks(request, row["generation"], track_id)
         return Library(channel=channel, channel_title=row["telegram_title"], tracks=tracks,
                        photo_url=row["photo_url"], archive_url=row["archive_url"]), prefix
     library = await managed_cache(request, channel, prefix).get()
@@ -327,7 +372,7 @@ async def get_track(request: Request, tid: int, channel: str | None) -> Publishe
 @app.get("/api/media/share-qr/{tid}")
 async def share_qr(request: Request, tid: int, channel: str):
     await get_track(request, tid, channel)
-    link = request.base_url.include_query_params(track=f"{channel}:{tid}")
+    link = URL(os.getenv("SITE_URL") or str(request.base_url)).include_query_params(track=f"{channel}:{tid}")
     image = qrcode.make(str(link), image_factory=PyPNGImage, box_size=8)
     buffer = io.BytesIO()
     image.save(buffer)
@@ -377,6 +422,8 @@ def tracks_from(libraries):
     items = [
         {
             **track.model_dump(), "channel": library.channel, "ready": track.audio_url is not None,
+            "platform_links": track.official.platform_links if track.official else None,
+            "credits_revision": track.official.recording_id if track.official else "",
             "cover_revision": hashlib.sha256(str(track.cover_url).encode()).hexdigest()[:12] if track.cover_url else "",
         }
         for library in libraries for track in library.tracks.values()
@@ -384,11 +431,14 @@ def tracks_from(libraries):
     return sorted(items, key=lambda track: track["date"], reverse=True)
 
 
-async def load_catalog(request, catalog, response):
-    results = await asyncio.gather(*(managed_library(request, row) for row in catalog))
+async def load_catalog(request, catalog, response, unchanged=()):
+    results = await asyncio.gather(*(
+        managed_library(request, row, include_tracks=row["id"] not in unchanged) for row in catalog
+    ))
     missing = []
     libraries = []
     for row, (library, _) in zip(catalog, results):
+        row.pop("revision", None)
         row["title"] = row["title"] or (library.channel_title if library else "")
         row["archive"] = bool(library and library.archive_url and row["tier"] == "featured")
         row["importing"] = library is None or bool(row["imported"] and not row["telegram_title"])
@@ -413,6 +463,8 @@ async def list_catalog(request: Request, response: Response):
         user_id = user["id"] if user else None
         catalog = await rows(db, f"""
             select {CHANNEL_COLUMNS},
+                (select md5(coalesce(string_agg(t.id::text || ':' || t.xmin::text, ',' order by t.id), ''))
+                 from music.import_tracks t where t.generation = c.generation) as revision,
                 c.telegram_channel_id::text as telegram_channel_id,
                 c.visibility = 'public' or coalesce(c.owner_id = %s, false) as can_view_followers,
                 (select count(*) from music.follows f where f.channel_id = c.id) as follower_count
@@ -421,12 +473,28 @@ async def list_catalog(request: Request, response: Response):
         follows = await follow_state(db, user_id) if user_id else []
         likes = {(row["channel_id"], row["track_id"]): row["count"] for row in await rows(db, """
             select channel_id, track_id, count(*) from music.favorites
-            where channel_id = any(%s) group by channel_id, track_id
+            where channel_id = any(%s) group by channel_id, track_id order by channel_id, track_id
             """, ([row["id"] for row in catalog],))}
-    libraries = await load_catalog(request, catalog, response)
+    # Only imported channels have a reliable database revision. Legacy S3
+    # indexes continue to use their existing expiry and refresh policy.
+    parts = {}
+    for row in catalog:
+        if row["imported"]:
+            counts = [(tid, n) for (channel, tid), n in likes.items() if channel == row["id"]]
+            version = (ASSET_VERSION, row["generation"], row["revision"], counts)
+            parts[row["id"]] = hashlib.sha256(json.dumps(version, default=str).encode()).hexdigest()[:32]
+    if len(parts) == len(catalog):
+        state = json.dumps([ASSET_VERSION, user_id, catalog, follows, parts], default=str)
+        etag = 'W/"' + hashlib.sha256(state.encode()).hexdigest() + '"'
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers={"ETag": etag})
+        response.headers["ETag"] = etag
+    known = set(request.headers.get("x-catalog-parts", "").split(","))
+    unchanged = [key for key, version in parts.items() if version in known]
+    libraries = await load_catalog(request, catalog, response, unchanged)
     tracks = [ChannelTrack.model_validate(track | {"like_count": likes.get((track["channel"], track["id"]), 0)})
               for track in tracks_from(libraries)]
-    return {"channels": catalog, "tracks": tracks,
+    return {"channels": catalog, "tracks": tracks, "parts": parts, "unchanged": unchanged,
             "listener": str(user_id) if user_id else None, "follows": follows}
 
 

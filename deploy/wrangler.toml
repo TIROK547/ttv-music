@@ -1,0 +1,10 @@
+name = "ttv-music-edge"
+main = "edge.mjs"
+compatibility_date = "2026-06-01"
+workers_dev = true
+preview_urls = false
+routes = [{ pattern = "music.tirok.ir/*", zone_name = "tirok.ir" }]
+
+[vars]
+FRONTEND_ORIGIN = "https://ttv-music.netlify.app"
+API_ORIGIN = "https://api-production-bf1cb17f.up.railway.app"

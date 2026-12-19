@@ -1,0 +1,7 @@
+[build]
+  command = "python -m scripts.build_frontend"
+  publish = "dist"
+
+[build.environment]
+  PYTHON_VERSION = "3.12"
+  BACKEND_ORIGIN = "https://api-production-bf1cb17f.up.railway.app"

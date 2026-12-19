@@ -10,7 +10,7 @@
   <script>
     // Existing player bookmarks, invite links, and account recovery links use root fragments.
     function openPlayerLink() {
-      if ((location.hash && !['#tour-top','#tour-library','#tour-player','#tour-start'].includes(location.hash)) ||
+      if (new URLSearchParams(location.search).has("track") || (location.hash && !['#tour-top','#tour-library','#tour-player','#tour-start'].includes(location.hash)) ||
           matchMedia('(display-mode: standalone)').matches) {
         location.replace('/listen' + location.search + location.hash);
       }
@@ -18,12 +18,13 @@
     openPlayerLink();
     addEventListener('hashchange', openPlayerLink);
   </script>
-  <link rel="stylesheet" href="/static/landing.css">
+  <link rel="preload" href="/static/fonts/vazirmatn-33.003.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/static/landing.css?v={{V}}">
 </head>
 <body id="tour-top" data-catalog="{{CATALOG}}">
   <header class="mast">
     <a class="brand" href="#tour-top"><svg viewBox="0 0 64 64" aria-hidden="true"><use href="/static/icon.svg#note"/></svg>{{SITE_NAME}}</a>
-    <nav aria-label="Page sections"><a href="#tour-library">Library</a><a href="#tour-player">The player</a><a href="#tour-start">Get started</a></nav>
+    <nav aria-label="Page sections"><a href="#tour-library">Library</a><a href="#tour-player">The player</a></nav>
     <a class="pill" href="/listen">Open player <span aria-hidden="true">↗</span></a>
   </header>
   <main>
@@ -44,7 +45,7 @@
         </div>
       </section>
       <section class="library chapter" id="tour-library">
-        <div class="library-copy"><h2>Start with<br>your channels.</h2><p>Follow the channels you love. Choose which ones play together.</p><a class="pill" href="/listen#explore/~channels">Discover channels ↗</a></div>
+        <div class="library-copy"><h2>Start with<br>your channels.</h2><p>Follow the channels you love. Choose which ones play together.</p><a href="/listen#explore/~channels">Discover channels ↗</a></div>
       </section>
     </div>
     <section class="showcase" id="tour-player">
@@ -59,17 +60,11 @@
         </div>
       </div>
     </section>
-    <section class="lyrics-feature">
-      <div class="lyrics-head"><h2>Follow<br>the lyrics.</h2><p>Friend Zone<br><span>Hoomaan &amp; Arown &amp; Sami Low &amp; Raha</span></p></div>
-      <p class="lyric-line" lang="fa" dir="rtl">رسیدن به نور با یه ستاره کور</p>
-      <a class="pill" href="/listen#library">Find a track ↗</a>
-    </section>
-    <section class="close" id="tour-start"><div class="runout" aria-hidden="true"></div><div><h2>Find your track.<br>Hit <em>(play).</em></h2><a class="pill" href="/listen#library">Open music library ↗</a></div></section>
   </main>
   <a class="following" href="/listen#explore" hidden><span class="pressing" aria-hidden="true"><i></i></span><span class="following-text"></span><span aria-hidden="true">↗</span></a>
-  <footer><a class="brand" href="#tour-top">{{SITE_NAME}}</a><a href="/privacy">Privacy policy</a><a href="#tour-top">Back to top ↑</a><strong aria-hidden="true">{{SITE_NAME}}</strong></footer>
-  <script src="/static/feed.js"></script>
-  <script src="/static/landing-records.js"></script>
+  <footer id="tour-start"><a class="brand" href="#tour-top">{{SITE_NAME}}</a><a href="/privacy">Privacy policy</a><a href="#tour-top">Back to top ↑</a><strong aria-hidden="true">{{SITE_NAME}}</strong></footer>
+  <script src="/static/feed.js?v={{V}}"></script>
+  <script src="/static/landing-records.js?v={{V}}"></script>
   <script>
     const preview = document.querySelector('#preview');
     const choices = document.querySelectorAll('.choices button');

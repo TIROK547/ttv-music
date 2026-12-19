@@ -1,5 +1,7 @@
 # TTV Music
 
+See [live hosting and rollback](deploy/README.md) for the Netlify frontend, Cloudflare route, temporary Railway API, public ParsPack setting and Supabase scheduler. The private-storage instructions below describe the default configuration.
+
 A Vercel-ready version of [TT Music](https://github.com/TIROK547/tt-music) for playing music from Telegram channels.
 It includes a searchable player, public Explore playlists, optional accounts, and ZIP downloads for featured channels.
 
@@ -79,6 +81,8 @@ In `/admin`, listening time uses synced playback history. Active site time is es
    ```
 
 [Supabase Cron](https://supabase.com/docs/guides/cron/quickstart) can run this schedule with Vercel Hobby. To check the first run, inspect Vercel's function logs and `net._http_response` in Supabase. An overlapping call reports `{"busy":true}`. An approved playlist stays available while a worker is importing audio or refreshing its metadata.
+
+The collector checks up to four ready tracks per run across approved channels, starting with missing covers. It searches [MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_API) for recordings and requests front artwork from the [Cover Art Archive](https://musicbrainz.org/doc/Cover_Art_Archive/API). No API key is needed for noncommercial use. The importer keeps original track details in Supabase and saves matched credits and a separate S3 cover under `data.official`. Uncertain matches keep their original details. Failed requests retry after ten minutes and missing results after thirty days. Audio files stay unchanged.
 
 For featured channels, the Vercel worker builds ZIPs up to 64 MiB after the whole playlist is ready. Existing ZIP links stay available until a replacement is published. To refresh larger ZIPs, run `python -m scripts.collect` on a machine with the same collector environment and sufficient temporary disk space. It shares the database lock with Vercel.
 
@@ -168,8 +172,16 @@ and floating player.
 Cyberpunk uses a synth display and angled tabs. Study has a paper-like layout
 with serif headings. Arcade uses an amber cabinet, a marquee, and a pixel equalizer.
 
-Open the track’s menu to play it next, download it, or share its link and QR
-code. Selecting another track to play next replaces the current selection.
+Open **…** in the library or Now Playing to play a track next, download it,
+share its link and QR code, or blacklist it. Selecting another track to play
+next replaces the current selection.
+
+For tracks matched to a MusicBrainz recording, **View in…** opens a choice of
+Apple Music, Spotify, SoundCloud, YouTube Music, and Telegram. Telegram opens the original
+post when available. The collector saves direct streaming links
+from the recording when available. Otherwise, the selected service opens a
+search for the official title and artist. Unmatched tracks keep **View in
+Telegram** when the original message is available.
 
 Under **Playback** in Settings, start or cancel a sleep timer and set the
 automatic crossfade length. Crossfade starts at Off and is unavailable on iOS.

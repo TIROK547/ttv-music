@@ -6,4 +6,4 @@ COPY app.py accounts.py avatars.py storage.py library.py lyrics.py cover_art.py 
 COPY scripts scripts
 COPY templates templates
 COPY static static
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["sh", "-c", "exec uvicorn app:app --host 0.0.0.0 --port \"${PORT:-8000}\" --no-access-log"]

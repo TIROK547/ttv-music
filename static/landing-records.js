@@ -24,7 +24,10 @@ async function loadPicks() {
     json(document.body.dataset.catalog), managed ? json('account') : null, managed ? json('top').catch(() => []) : [],
   ]);
   if (managed && data.listener !== (account.user?.id ?? null)) throw new Error('Listener changed');
-  const tracks = (managed ? data.tracks : data).map(t => ({...t, numericId:t.id, id:t.channel + ':' + t.id}));
+  const tracks = (managed ? data.tracks : data).map(t => ({
+    artist:t.artist, title:t.title, channel:t.channel, date:t.date, ready:t.ready,
+    cover:t.cover, numericId:t.id, id:t.channel + ':' + t.id,
+  }));
   const publicIds = new Set(managed ? data.channels.filter(c => c.visibility !== 'private').map(c => c.id) : tracks.map(t => t.channel));
   const follows = account?.user ? new Map(data.follows.map(f => [f.channel_id, f.selected])) : new Map(guestValue('follows', []));
   const blocked = account?.user ? account.blacklist : guestValue('blacklist', []);
@@ -83,6 +86,11 @@ function showCollection() {
 }
 function selectRecord(i) {
   selected = i;
+  // Keep the front record above its neighbors throughout both transitions.
+  releases.forEach(({sleeve}, index) => {
+    const distance = Math.abs(index - selected);
+    sleeve.style.zIndex = releases.length - Math.min(distance, releases.length - distance);
+  });
   const track = picks[i];
   [...singles.children].forEach((button, index) => button.setAttribute('aria-pressed', String(index === i)));
   document.querySelector('.caption-artist').textContent = track.artist;
@@ -93,7 +101,6 @@ function selectRecord(i) {
   follower.querySelector('.following-text').textContent = track.title;
   follower.setAttribute('aria-label', 'Open ' + track.title + ' in the player');
   follower.style.setProperty('--art', track.art);
-  document.querySelector('.runout').style.setProperty('--art', track.art);
   follower.hidden = !heroPassed;
   schedule();
 }
@@ -116,9 +123,10 @@ const clamp = n => Math.min(1,Math.max(0,n));
 const smooth = n => { const t = clamp(n); return t*t*(3-2*t); };
 const mix = (a,b,t) => a+(b-a)*t;
 
-function draw(time) {
-  frame = 0;
-  if (!releases.length) return;
+let layout;
+let lastDraw = 0;
+
+function measure() {
   const w = stage.clientWidth, h = stage.clientHeight, mobile = w <= 700;
   const first = chapters[0].getBoundingClientRect();
   const second = chapters[1].getBoundingClientRect();
@@ -127,15 +135,26 @@ function draw(time) {
   const blend = motion.matches ? n => Number(n >= .5) : smooth;
   const toRack = blend((h*.5-second.top)/(first.height || 1)+.46);
   const toWall = blend((h*.5-third.top)/(second.height || 1)+.46);
-  currentX = mix(currentX,pointerX,.06);
-  currentY = mix(currentY,pointerY,.06);
-  const idle = motion.matches ? 0 : time/1000;
   const activeStage = first.top < h && third.bottom > 0;
+  return {w, h, mobile, toRack, toWall, activeStage};
+}
+
+function draw(time) {
+  frame = 0;
+  if (!releases.length || document.hidden) return;
+  // Limit ambient drift to 30 fps. Scroll and selection bypass the limit.
+  if (layout && time - lastDraw < 1000/30 - 1) {
+    requestDraw();
+    return;
+  }
+  lastDraw = time;
+  layout ??= measure();
+  const {w, h, mobile, toRack, toWall, activeStage} = layout;
+  if (!activeStage) return;
   const count = releases.length;
-  const stageTop = stage.getBoundingClientRect().top;
-  const protectedCopy = [...document.querySelectorAll('.lead-caption,.hero-notes,.catalog-copy,.library-copy')]
-    .map(el => el.getBoundingClientRect())
-    .filter(r => r.bottom > 0 && r.top < h);
+  currentX = mix(currentX,pointerX,.12);
+  currentY = mix(currentY,pointerY,.12);
+  const idle = motion.matches ? 0 : time/1000;
   for (let i=0; i<count; i++) {
     const slot = (i-selected+count)%count;
     const [sx,sy,ss,tilt] = scatter[slot];
@@ -145,7 +164,7 @@ function draw(time) {
     const startX = mobile && front ? .45 : sx;
     const startY = mobile ? (front ? .59 : .34 + sy*.46) : sy;
     const startSize = mobile ? (front ? .39 : ss*1.25)*w : Math.min(ss*w,ss*h*1.8);
-    const angle = slot*Math.PI*2/count + (motion.matches ? 0 : .46*Math.sin(idle*.22)) + (1-toRack)*2.1-toWall*2.7;
+    const angle = slot*Math.PI*2/count + (motion.matches ? 0 : .22*Math.sin(idle*.22));
     const depth = (1+Math.cos(angle))/2;
     const ringX = mobile ? .49 : .70;
     const ringY = mobile ? .30 : .50;
@@ -153,9 +172,9 @@ function draw(time) {
     const rackY = (ringY + (depth-.5)*(mobile?.10:.16))*h;
     const rackSize = Math.min(w*(mobile?.25:.14),h*.29)*(.64+.46*depth);
     const col = slot%3, row = Math.floor(slot/3);
-    const tile = Math.min(w*(mobile?.29:.153),h*(mobile?.119:.235));
-    const wallX = (mobile?.50:.26)*w + ((col-1)*1.12+(row-1.5)*.24)*tile;
-    const wallY = (mobile?.31:.48)*h + ((row-1.5)*.85-(col-1)*.27)*tile;
+    const tile = Math.min(w*(mobile?.245:.125),h*(mobile?.099:.19));
+    const wallX = (mobile?.49:.29)*w + ((col-1)*1.16+(row-1.5)*.30)*tile;
+    const wallY = (mobile?.34:.51)*h + ((row-1.5)*.99-(col-1)*.29)*tile;
     const x = mix(mix(startX*w + drift*5 + currentX*(front?7:13),rackX,toRack),wallX,toWall);
     const y = mix(mix(startY*h + drift*6 + currentY*9,rackY,toRack),wallY,toWall);
     const size = mix(mix(startSize,rackSize,toRack),tile,toWall);
@@ -163,23 +182,20 @@ function draw(time) {
     const ry = mix(mix(front?-15:tilt,Math.sin(angle)*70,toRack),-9,toWall);
     const rx = mix(mix(front?9:tilt*.3,-8,toRack),30,toWall);
     const {sleeve,disc} = releases[i];
-    // Give passing words a clear reading area even between the settled layouts.
-    let opacity = 1;
-    for (const r of protectedCopy) {
-      const dx = Math.max(r.left - x, x - r.right, 0);
-      const dy = Math.max(r.top - (y + stageTop), y + stageTop - r.bottom, 0);
-      const clearance = Math.max(dx,dy) / size;
-      opacity = Math.min(opacity, .09 + .91*smooth((clearance-.31)/.36));
-    }
-    sleeve.style.opacity = opacity;
     sleeve.style.transform = `translate3d(${x-120}px,${y-120}px,0) perspective(1000px) rotateZ(${rz}deg) rotateY(${ry}deg) rotateX(${rx}deg) scale(${size/240})`;
-    sleeve.style.zIndex = Math.round(mix(mix(front?90:10,15+depth*65,toRack),row+2,toWall));
     const pull = mix(mix(front?52:18,front?30:4,toRack),8,toWall);
-    disc.style.transform = `translateX(${pull}%) rotate(${(idle*5+toRack*75+toWall*90)%360}deg)`;
+    const spin = front ? idle*5 : 0;
+    disc.style.transform = `translateX(${pull}%) rotate(${(spin+toRack*75+toWall*90)%360}deg)`;
   }
-  if (activeStage && !motion.matches && !document.hidden) schedule();
+  if (!motion.matches && toWall < 1) requestDraw();
 }
-function schedule() { if (!frame) frame = requestAnimationFrame(draw); }
+function requestDraw() { if (!frame) frame = requestAnimationFrame(draw); }
+function schedule() {
+  layout = null;
+  requestDraw();
+}
+const resizeObserver = new ResizeObserver(schedule);
+for (const el of [stage, ...chapters]) resizeObserver.observe(el);
 stage.parentElement.addEventListener('pointermove', e => {
   if (motion.matches || e.pointerType !== 'mouse') return;
   pointerX = (e.clientX/innerWidth-.5)*2;

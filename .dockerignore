@@ -1,0 +1,10 @@
+*
+!*.py
+!requirements.txt
+!scripts/
+!scripts/*.py
+!static/
+!templates/
+**/__pycache__
+**/.env*
+**/*.session*

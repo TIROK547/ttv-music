@@ -29,7 +29,7 @@
 
       <section>
         <h2>Services that help run the player</h2>
-        <p>The player runs on Vercel, stores account and catalog data in Supabase, and serves audio and artwork from object storage. Telegram supplies channel content. LRCLIB receives track details when the player looks up lyrics. If you request an email verification or password reset, Resend delivers that message.</p>
+        <p>Netlify hosts the player. Cloudflare can deliver static assets, and Railway or Vercel processes API requests. Supabase stores account and catalog data. Audio and artwork are served from object storage. When storage is public, anyone with a direct file URL can access it, even for a playlist marked private in the app. Telegram supplies channel content. To identify songs, the importer searches MusicBrainz using track titles, artist names and, when needed, duration. It requests front covers from the Cover Art Archive by release group ID. LRCLIB receives track details when the player looks up lyrics. If you request an email verification or password reset, Resend delivers that message.</p>
         <p>Links to Telegram or other sites open services with their own privacy policies.</p>
       </section>
 

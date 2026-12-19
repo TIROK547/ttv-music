@@ -4,7 +4,7 @@ const esc = (s) =>
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c],
   );
 
-async function requestApi(path, method = "GET", body, { listener, keepalive = false, poll = false } = {}) {
+async function requestApi(path, method = "GET", body, { listener, keepalive = false, poll = false, signal } = {}) {
   const json = body === undefined || body instanceof Blob ? undefined : JSON.stringify(body);
   const headers = { "X-TTV-Request": "1" };
   if (listener) headers["X-TTV-Listener"] = listener;
@@ -13,7 +13,7 @@ async function requestApi(path, method = "GET", body, { listener, keepalive = fa
   let response;
   try {
     response = await fetch("/api" + path, {
-      method, headers, body: json ?? body, cache: "no-store", keepalive: keepalive && json?.length < 40000,
+      method, headers, signal, body: json ?? body, cache: "no-store", keepalive: keepalive && json?.length < 40000,
     });
   } catch {
     throw new Error("Could not connect. Try again when you're online.");

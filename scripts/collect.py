@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import httpx
 import psycopg
 from botocore.exceptions import ClientError
 from psycopg.rows import dict_row
@@ -18,13 +19,17 @@ from telethon.tl.types import Channel, InputMessagesFilterMusic, PeerChannel
 
 from accounts import one, rows
 from library import PublishedTrack
+from lyrics import CLIENT
+from scripts.official_metadata import find_recording, front_cover, recording_links
 from scripts.sync_library import (
     PrivateChannelMembershipRequired, S3Bucket, download_telegram_media, private_invite_entity,
-    publish_archive, publish_track, resolve_private_invite, track_metadata,
+    publish_archive, publish_track, resolve_private_invite, stored_music_tags, track_metadata,
 )
 from storage import channel_prefix
 
 logger = logging.getLogger(__name__)
+# HTTPX logs full search URLs at INFO, including titles from private channels.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 SCAN_PAGE = 20
 LOCK = 672934609  # Also used by the legacy managed importer during cutover.
 CHANNEL_FIELDS = "c.id, c.generation, c.tier, c.telegram_invite, c.telegram_channel_id"
@@ -163,6 +168,21 @@ async def discover_page(tg, db, storage, channel, entity, prefix, deadline):
     previous = {row["id"]: row for row in await rows(db, """
         select id, document_id, data from music.import_tracks where generation = %s and id = any(%s)
         """, (generation, ids))}
+    # When a recent complete scan already saw the entire newest page, skip
+    # the remaining history. A partial look must never prune older tracks.
+    if (not state["scan_started"] and len(messages) == SCAN_PAGE
+            and all(m.document and m.id in previous and previous[m.id]["document_id"] == m.document.id
+                    for m in messages)
+            and not await one(db, """
+                select 1 from music.import_tracks where generation = %s
+                and (seen_at is null or seen_at < now() - interval '24 hours') limit 1
+                """, (generation,))):
+        await db.execute("""
+            update music.imports set title = %s, photo_id = %s, photo_url = %s,
+                scan_at = now() + interval '30 minutes' where generation = %s
+            """, (entity.title, photo_id, photo_url, generation))
+        return
+
     replaced = []
     cursor = 0
     processed = 0
@@ -183,6 +203,11 @@ async def discover_page(tg, db, storage, channel, entity, prefix, deadline):
             track.cover_url, track.cover_version = saved.cover_url, saved.cover_version
             track.cover = saved.cover
             track.duration = track.duration or saved.duration
+            track.genre, track.release_year = saved.genre, saved.release_year
+            if (track.title, track.artist) == (saved.title, saved.artist):
+                track.official, track.metadata_retry_at = saved.official, saved.metadata_retry_at
+            elif saved.official:
+                replaced.append(saved.official.model_dump(mode="json"))
         elif prior:
             replaced.append(prior["data"])
         if not track.cover and message.document.thumbs:
@@ -231,8 +256,9 @@ async def discover_page(tg, db, storage, channel, entity, prefix, deadline):
             replaced.extend(row["data"] for row in deleted)
 
     retired_keys = {
-        storage.key(AnyHttpUrl(url)) for track in replaced for field in ("audio_url", "cover_url")
-        if (url := track.get(field)) and url.startswith(storage.url(prefix + "/tracks/"))
+        storage.key(AnyHttpUrl(url)) for track in replaced
+        for url in (track.get("audio_url"), track.get("cover_url"), (track.get("official") or {}).get("cover_url"))
+        if url and url.startswith(storage.url(prefix + "/tracks/"))
     }
     if retired_keys:
         await asyncio.to_thread(storage.delete_objects, sorted(retired_keys))
@@ -279,6 +305,93 @@ async def next_audio(tg, db, storage, cache, *, priority_only=False):
     return True
 
 
+async def index_public_track(db, storage):
+    # Older imports lack tags. Inspect one stored file per spare tick, without
+    # downloading the whole library or holding a transaction during S3 reads.
+    row = await one(db, """
+        select c.id as channel, t.generation, t.id, t.data from music.import_tracks t
+        join music.channels c using (generation)
+        where c.status = 'approved' and c.visibility = 'public'
+          and t.data->>'audio_url' is not null and t.data->>'genre' is null
+        order by random() limit 1
+        """)
+    if not row:
+        return
+    track = PublishedTrack.model_validate(row["data"])
+    prefix = channel_prefix(row["channel"], row["generation"]) + "/tracks/"
+    if not str(track.audio_url).startswith(storage.url(prefix)):
+        return
+    key = storage.key(track.audio_url)
+    genre, year = await asyncio.to_thread(stored_music_tags, storage, key, track.size)
+    await db.execute("""
+        update music.import_tracks set data = data || %s
+        where generation = %s and id = %s and data->>'audio_url' = %s
+        """, (Jsonb({"genre": genre, "release_year": year}), row["generation"], row["id"], str(track.audio_url)))
+
+
+async def enrich_tracks(db, storage):
+    # collect_once holds the advisory lock. Pace searches across this batch and
+    # keep external requests out of both database transactions and playback.
+    pending = await rows(db, """
+        select c.id as channel, t.generation, t.id, t.document_id, t.data
+        from music.import_tracks t join music.channels c using (generation)
+        where c.status = 'approved' and t.data->>'audio_url' is not null
+          and (t.data->'official'->>'cover_url' is null or t.data->'official'->>'platform_links' is null)
+          and coalesce((t.data->>'metadata_retry_at')::timestamptz, '-infinity') <= now()
+        order by (t.data->>'cover_url' is null) desc, t.data->>'date' desc, t.id desc
+        limit 4
+        """)
+    if not pending:
+        return
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 18
+    async with httpx.AsyncClient(headers={"User-Agent": CLIENT}, timeout=5) as client:
+        for index, row in enumerate(pending):
+            if loop.time() >= deadline:
+                break
+            if index:
+                await asyncio.sleep(1.1)
+            track = PublishedTrack.model_validate(row["data"])
+            match = track.official
+            image = None
+            delay = timedelta(days=30)
+            throttled = False
+            try:
+                async with asyncio.timeout(12):
+                    if not match:
+                        match = await find_recording(client, track)
+                    if match and not match.cover_url:
+                        for group in match.groups:
+                            image = await front_cover(client, group)
+                            if image:
+                                break
+                if match and image:
+                    prefix = channel_prefix(row["channel"], row["generation"])
+                    key = f"{prefix}/tracks/{track.id}-{row['document_id']}/official-{group}.jpg"
+                    await asyncio.to_thread(storage.upload_bytes, key, image, "image/jpeg")
+                    match.cover_url = AnyHttpUrl(storage.url(key))
+                if match and match.platform_links is None:
+                    if not track.official:
+                        await asyncio.sleep(1.1)
+                    match.platform_links = await recording_links(client, match.recording_id)
+            except Exception as error:
+                # Keep verified credits and artwork when a later lookup fails.
+                delay = timedelta(minutes=10)
+                status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None
+                throttled = status in (429, 503)
+                logger.warning("Recording, artwork or platform lookup failed (%s)", status or type(error).__name__)
+            update = {"metadata_retry_at": (datetime.now(UTC) + delay).isoformat()}
+            if match:
+                update["official"] = match.model_dump(mode="json")
+            await db.execute("""
+                update music.import_tracks set data = data || %s
+                where generation = %s and id = %s and data->>'audio_url' = %s
+                  and document_id is not distinct from %s
+                """, (Jsonb(update), row["generation"], track.id, str(track.audio_url), row["document_id"]))
+            if throttled:
+                break
+
+
 async def maintain_storage(db, storage, *, archive_limit):
     retired = await one(db, "select channel_id, generation from music.media_deletions limit 1")
     if retired:
@@ -314,7 +427,8 @@ async def maintain_storage(db, storage, *, archive_limit):
     prefix = channel_prefix(archive["id"], archive["generation"])
     if any(not str(track.audio_url).startswith(storage.url(prefix + "/tracks/")) for track in tracks.values()):
         raise ValueError("Track belongs to a different storage prefix")
-    await asyncio.to_thread(storage.check_private, "ttv-music")
+    if os.getenv("S3_PUBLIC_READ") != "1":
+        await asyncio.to_thread(storage.check_private, "ttv-music")
     existing = await asyncio.to_thread(storage.list_objects, prefix + "/archives/")
     with TemporaryDirectory(prefix="ttv-archive-") as directory:
         url = await asyncio.to_thread(publish_archive, storage, tracks, existing, prefix, archive["id"], Path(directory))
@@ -371,7 +485,7 @@ async def collect_once(*, serverless=True):
                         raise RuntimeError("Telegram session is unauthorized")
                     if check:
                         await check_channel_data(tg, db, check)
-                    if channel or audio_due:
+                    if (channel or audio_due) and os.getenv("S3_PUBLIC_READ") != "1":
                         await asyncio.to_thread(storage.check_private, "ttv-music")
                     if audio_due and await next_audio(tg, db, storage, cache, priority_only=True):
                         transferred += 1
@@ -394,6 +508,16 @@ async def collect_once(*, serverless=True):
                     await tg.disconnect()
             if loop.time() - started < 45:
                 await maintain_storage(db, storage, archive_limit=64 * 1024**2 if serverless else None)
+            if loop.time() - started < 30:
+                try:
+                    await index_public_track(db, storage)
+                except Exception as error:
+                    logger.warning("Stored track tag lookup failed (%s)", type(error).__name__)
+            if loop.time() - started < 45:
+                try:
+                    await enrich_tracks(db, storage)
+                except Exception as error:
+                    logger.warning("Track metadata update failed (%s)", type(error).__name__)
         return {"busy": False, "discovery": bool(channel), "audio_attempts": transferred}
 
 

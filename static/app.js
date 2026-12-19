@@ -71,6 +71,10 @@ const IC = {
   sound: ["M3 10v4m5-9v14m5-17v20m5-16v12m4-8v4"],
   moon: ["M21 15A9.5 9.5 0 0 1 9 3a9.5 9.5 0 1 0 12 12Z"],
   replay: ["M3 4v6h6M3 10a9 9 0 1 1 2 8"],
+  appleMusic: ["M7 1h10q6 0 6 6v10q0 6-6 6H7q-6 0-6-6V7q0-6 6-6ZM17.5 5l-9 1.8v9l-1.6.3c-3.1.6-2.5 4.5.7 3.8 1.5-.3 2.2-1.1 2.2-2.7V10l6.4-1.3v5.5l-1.6.3c-3.1.6-2.5 4.5.7 3.8 1.5-.3 2.2-1.1 2.2-2.7Z", 1],
+  spotify: ["M12 1a11 11 0 1 1 0 22 11 11 0 1 1 0-22ZM5 7.7a1 1 0 0 0 .6 2c4.4-1.3 9.5-.8 13 1.2a1 1 0 0 0 1-1.8C15.7 6.8 10 6.3 5 7.7Zm.9 3.7a.87.87 0 0 0 .5 1.67c3.7-1.1 7.6-.7 10.7 1.1a.87.87 0 0 0 .9-1.5c-3.5-2-8-2.5-12.1-1.27Zm.7 3.5a.7.7 0 0 0 .35 1.36c3.5-.8 6.4-.5 9 .96a.7.7 0 0 0 .7-1.22c-2.9-1.7-6.3-2-10.05-1.1Z", 1],
+  soundcloud: ["M1 13h1v4H1zm2-2h1v7H3zm2-2h1v9H5zm2 1h1v8H7zm2-3h1v11H9zm2-.7a6 6 0 0 1 8.3 5.2A3.3 3.3 0 1 1 20 18h-9Z", 1],
+  youtubeMusic: ["M12 1a11 11 0 1 1 0 22 11 11 0 1 1 0-22Zm0 4a7 7 0 1 0 0 14 7 7 0 1 0 0-14Zm0 1a6 6 0 1 1 0 12 6 6 0 1 1 0-12Zm-2 2.5v7l6-3.5Z", 1],
   telegram: ["M3 11 21 4l-4 16-6-5-3 3v-6l9-5"],
   menu: ["M4 6h16M4 12h16M4 18h16"],
   close: ["m6 6 12 12M18 6 6 18"],
@@ -90,6 +94,8 @@ const IC = {
   viz: ["M5 20V10M10 20V4M15 20v-8M20 20V8"],
   expand: ["M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"],
   minimize: ["m5 9 7 7 7-7"],
+  left: ["m15 6-6 6 6 6"],
+  right: ["m9 6 6 6-6 6"],
   more: ["M5 12h.01M12 12h.01M19 12h.01"],
   block: ["M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM5 5l14 14"],
   share: ["M16 5a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0m0 14a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M3 12a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0m5-1 8-5m-8 7 8 5"],
@@ -133,6 +139,7 @@ let legacyChannel = CFG.legacyChannel;
 const channels = new Map(CFG.channels.map(({ id, title }) => [id, title]));
 const channelInfo = new Map(CFG.channels.map((channel) => [channel.id, channel]));
 const playlistFilters = new Map();
+let playlists = new Map();
 let account = null, playlistChannel = null, playlistTracks = null;
 let guestFollows = LS.get("follows", null);
 let follows = new Map();
@@ -360,7 +367,7 @@ function selectPlayingTrack(track, fromHist) {
   cur = id;
   if (queuedNext === id) queuedNext = null;
   nextPick = null;
-  if (!account) LS.set("last", id);
+  if (!account && !usingSavedList) LS.set("last", id);
   $("#cu").textContent = "0:00";
   setRange($("#seek"), 0);
   deck(track);
@@ -426,7 +433,7 @@ function play(id, fromHist, imported = false) {
   unlock();
   if (ctx && ctx.state === "suspended") ctx.resume();
   const standby = A[1 - ai];
-  if (pre?.id === id && standby.src && !standby.error) {
+  if (pre?.ready && pre.id === id && standby.src && !standby.error) {
     const old = au;
     au = standby;
     ai = 1 - ai;
@@ -504,6 +511,7 @@ async function startCrossfade(outgoing) {
 }
 function deck(t) {
   const trackChanged = currentTrack?.id !== t.id;
+  const creditsChanged = currentTrack?.title !== t.title || currentTrack?.artist !== t.artist;
   currentTrack = t;
   document.body.classList.toggle("shared-is-current", t.id === sharedKey);
   const artist = t.artist || "Unknown artist";
@@ -547,7 +555,7 @@ function deck(t) {
   }
   renderNext();
   favUI();
-  if (trackChanged) refreshLyrics();
+  if (trackChanged || creditsChanged) refreshLyrics();
   if ("mediaSession" in navigator)
     navigator.mediaSession.metadata = new MediaMetadata({
       title: t.title,
@@ -585,7 +593,7 @@ function step(d) {
     }
     while (hist.length) {
       const previous = playable(hist.pop());
-      if (previous && (playlistChannel ? queue.includes(previous) : playlistTracks || follows.get(previous.channel))) return play(previous.id, true);
+      if (previous && (playlistChannel ? queue.includes(previous) : playlistTracks || usingSavedList || follows.get(previous.channel))) return play(previous.id, true);
     }
   }
   play(nextId(d));
@@ -608,15 +616,24 @@ function pickNext() {
   } else nextPick = nextId(1);
   return nextPick;
 }
-function preload() {
-  if (fade || navigator.connection?.saveData) return;
+async function preload() {
+  if (fade || (S.rep && !queuedNext) || (navigator.onLine && navigator.connection?.saveData)) return;
   const id = pickNext();
-  if (id == null || id === cur || byId(id)?.ready === false || (pre && pre.id === id)) return;
-  const o = A[1 - ai];
-  o.src = mediaUrl("stream", id);
-  o.preload = "auto";
-  o.load();
-  pre = { id };
+  if (!id || id === cur || byId(id)?.ready === false || pre?.id === id) return;
+  const standby = A[1 - ai];
+  releaseAudio(standby);
+  const pending = pre = { id, ready: false };
+  // Persist the whole file first so the standby element reuses it, including
+  // on browsers that only buffer a few seconds with preload="auto".
+  if (navigator.onLine && !usingSavedList && navigator.serviceWorker?.controller) {
+    const [channel, messageId] = id.split(":");
+    await offlineCacheMessage(navigator.serviceWorker.controller, "preload", { channel, id: messageId }).catch(() => {});
+  }
+  if (pre !== pending || fade || standby === au) return;
+  standby.preload = "auto";
+  standby.src = mediaUrl("stream", id);
+  standby.load();
+  pending.ready = true;
 }
 function discardQueuedTracks(excluded) {
   const excludes = (id) => {
@@ -636,7 +653,7 @@ function discardQueuedTracks(excluded) {
 }
 function useLibraryQueue() {
   playlistChannel = playlistTracks = null;
-  discardQueuedTracks((track) => !follows.get(track.channel));
+  discardQueuedTracks((track) => !usingSavedList && !follows.get(track.channel));
 }
 function toggle() {
   if (!au.src || au.error) {
@@ -666,6 +683,7 @@ const trackTitle = (track) => `<span class="track-label"><span dir="auto">${esc(
   ? '<small>Audio pending</small>' : ""}</span>`;
 
 function channelTracks(id) {
+  if (playlists.has(id)) return playlists.get(id).tracks.filter(track => !isBlacklisted(track));
   return T.filter((track) => track.channel === id && !isBlacklisted(track));
 }
 
@@ -686,7 +704,7 @@ function filterTracks(tracks, { query = "", favOnly = false, sort = "new" } = {}
 function render() {
   channelQueue = null;
   const enabled = new Set(activeChannels());
-  const available = T.filter((t) => enabled.has(t.channel) && !isBlacklisted(t));
+  const available = T.filter((t) => (usingSavedList || enabled.has(t.channel)) && !isBlacklisted(t));
   V = filterTracks(available, { query: $("#q").value, favOnly: S.favOnly, sort: S.sort });
   nextPick = null;
   $("#library-track-panel").hidden = !V.length;
@@ -694,18 +712,18 @@ function render() {
   const unavailable = [...enabled].filter((id) => missingChannels.includes(id));
   const hasFollows = !$("#library-channels").hidden;
   $("#st").textContent = [
-    usingSavedList ? "Showing saved library." : "",
     loadError || (lastTrackList === undefined ? "Loading tracks…" :
+      usingSavedList && !available.length ? "No music saved yet. Play a track online to save it here." :
       V.length ? (available.length === V.length ? "" : `${V.length} of ${available.length} tracks`) :
       available.length ? "No tracks match." : enabled.size ? "No tracks in the selected channels." :
         hasFollows ? "Select channels to add tracks to your library." : "Follow a channel to add tracks to your library."),
     unavailable.length ? `Unavailable: ${unavailable.map((id) => "@" + id).join(", ")}` : "",
   ].filter(Boolean).join(" ");
-  $("#stats").textContent = lastTrackList === undefined
+  $("#stats").textContent = usingSavedList ? `Offline · ${available.length} saved ${available.length === 1 ? "track" : "tracks"}` : lastTrackList === undefined
     ? (loadError ? "Library unavailable" : "Loading library…")
     : `${available.length} ${available.length === 1 ? "track" : "tracks"} · ${enabled.size} ${enabled.size === 1 ? "channel" : "channels"}`;
   $("#retry").hidden = !loadError && !unavailable.length;
-  $("#library-explore").hidden = hasFollows || Boolean(loadError) || lastTrackList === undefined;
+  $("#library-explore").hidden = usingSavedList || hasFollows || Boolean(loadError) || lastTrackList === undefined;
   renderNext();
   updateNowFollow();
   renderHome();
@@ -738,6 +756,7 @@ function updateLikeButton(button, track, liked) {
 }
 
 async function toggleFav(id) {
+  if (offlineListener) return toast("Connect to update your account likes.");
   if (likeWrites.has(id)) return;
   const liked = !favs.has(id);
   const listener = account?.id;
@@ -758,19 +777,21 @@ async function toggleFav(id) {
   }
   liked ? favs.add(id) : favs.delete(id);
   likeRevision++;
+  if (account) saveOfflineCatalog(navigator.serviceWorker?.controller);
   if (!account) LS.set("favs", [...favs]);
   for (const button of $$(`li[data-id="${id}"] [data-feed-fav]`)) {
     updateLikeButton(button, byId(id), liked);
   }
   if (S.favOnly) render();
   const track = byId(id);
-  if (track && playlistFilters.get(track.channel)?.favOnly) {
-    if (playlistChannel === track.channel) {
+  if (track) {
+    if (playlistFilters.get(playlistChannel)?.favOnly) {
       channelQueue = null;
       nextPick = null;
       renderNext();
     }
-    if (!$("#page-explore").hidden && $("#explore-list")?.dataset.channel === track.channel) renderPlaylist(channelInfo.get(track.channel));
+    const visibleId = $("#explore-list")?.dataset.playlist;
+    if (!$("#page-explore").hidden && playlistFilters.get(visibleId)?.favOnly) renderExplore();
   }
   favUI();
   if (id === sharedKey) renderSharedTrack();
@@ -935,7 +956,7 @@ A.forEach((a) => {
       setRange($("#seek"), v);
     }
     $("#cu").textContent = fmt(a.currentTime);
-    if (!a.paused && (queuedNext || a.currentTime > 3 || (canCrossfade && S.crossfade))) preload();
+    if (!a.paused && (playCounted || queuedNext || (canCrossfade && S.crossfade))) void preload();
     startCrossfade(a);
     if (
       "mediaSession" in navigator &&
@@ -1191,12 +1212,14 @@ async function refreshLyrics() {
   lyricsButton.disabled = focusButton.disabled = !currentTrack;
   lyricsButton.setAttribute("aria-pressed", lyricsToggle.checked);
   $("#player-share").disabled = !currentTrack;
+  for (const button of $$(".current-menu")) button.disabled = !currentTrack;
   const visible = Boolean(currentTrack && lyricsToggle.checked && fullPlayer.open);
   fullPlayer.classList.toggle("show-lyrics", visible);
   lyricsPanel.hidden = !visible;
   const duration = currentTrack?.duration > 0 ? 0 :
     (au.readyState >= HTMLMediaElement.HAVE_METADATA && Number.isFinite(au.duration) ? au.duration.toFixed(2) : 0);
-  const key = visible ? mediaUrl("lyrics", currentTrack.id) + (duration ? `&duration=${duration}` : "") : null;
+  const credits = currentTrack?.credits_revision ? "&v=" + encodeURIComponent(currentTrack.credits_revision) : "";
+  const key = visible ? mediaUrl("lyrics", currentTrack.id) + credits + (duration ? `&duration=${duration}` : "") : null;
   if (key === lyricsKey) return;
   lyricsRequest?.abort();
   lyricsKey = key;
@@ -1796,10 +1819,10 @@ function frame(t) {
 /* ---------- offline storage ---------- */
 const cacheLimit = $("#cache-limit");
 const cacheStatus = $("#cache-status");
-let savedCacheLimit = cacheLimit.value;
+let savedCacheLimit = cacheLimit.value, catalogCleared = false;
 const clearCache = $("#clear-cache");
 const clearCacheStatus = $("#clear-cache-status");
-function offlineCacheMessage(worker, type) {
+function offlineCacheMessage(worker, type, options = {}) {
   return new Promise((resolve, reject) => {
     const channel = new MessageChannel();
     const timer = setTimeout(() => { channel.port1.close(); reject(new Error()); }, 10000);
@@ -1808,7 +1831,7 @@ function offlineCacheMessage(worker, type) {
       channel.port1.close();
       data.ok ? resolve(data) : reject(new Error());
     };
-    worker.postMessage({ type }, [channel.port2]);
+    worker.postMessage({ type, managed: CFG.accounts, ...options }, [channel.port2]);
   });
 }
 
@@ -1842,6 +1865,8 @@ clearCache.onclick = async () => {
     const worker = await offlineWorker;
     if (worker) await offlineCacheMessage(worker, "clear-cache");
     await window.caches?.delete("tw-library");
+    if (usingSavedList) await load(false, true);
+    else catalogCleared = true;
     clearCacheStatus.textContent = "Cache cleared.";
   } catch {
     clearCacheStatus.textContent = "Could not clear the cache. Try again after reloading.";
@@ -1862,6 +1887,7 @@ function requestCacheLimit(limit) {
 navigator.serviceWorker?.addEventListener("message", ({ data }) => {
   if (data?.type !== "cache-limit") return;
   if (data.limit !== undefined) {
+    if (usingSavedList && String(data.limit) !== savedCacheLimit) void load(false, true);
     savedCacheLimit = String(data.limit);
     void refreshCacheUsage();
   }
@@ -1870,7 +1896,10 @@ navigator.serviceWorker?.addEventListener("message", ({ data }) => {
   cacheStatus.hidden = !data.failed;
   cacheStatus.textContent = data.setting ? "Could not save the cache limit. Try again." : "Offline storage is unavailable.";
 });
-navigator.serviceWorker?.addEventListener("controllerchange", () => requestCacheLimit());
+navigator.serviceWorker?.addEventListener("controllerchange", () => {
+  requestCacheLimit();
+  saveOfflineCatalog(navigator.serviceWorker.controller);
+});
 if (offlineWorker) offlineWorker.then(() => requestCacheLimit());
 else {
   cacheStatus.hidden = false;
@@ -1879,8 +1908,8 @@ else {
 cacheLimit.onchange = () => requestCacheLimit(Number(cacheLimit.value));
 
 /* ---------- channels and data ---------- */
-let lastTrackList, loadError = "", missingChannels = [], loading = false, usingSavedList = false;
-let loadVersion = 0;
+let catalogTag, catalogParts, lastTrackList, loadError = "", missingChannels = [], loading = false, usingSavedList = false;
+let loadVersion = 0, offlineListener = null;
 function channelLink(id, icon) {
   if (channelInfo.get(id)?.invite_only) return `<a href="#explore/${id}">${esc(channelName(id))}</a>`;
   return `<a href="https://t.me/${encodeURIComponent(id)}" target="_blank" rel="noopener">${icon ? ic("telegram") : ""}@${esc(id)}</a>`;
@@ -1892,7 +1921,7 @@ function showChannelOptions() {
   $("#channel-options").innerHTML = available.map((id) => `<div class="channel-option">
     <label>${option(id)}</label><a class="chip" href="#explore/${id}" aria-label="Open ${esc(channelName(id))}">Open</a></div>`).join("");
   $("#library-channel-options").innerHTML = available.map((id) => `<label class="check-option">${option(id)}</label>`).join("");
-  $("#library-channels").hidden = !available.length;
+  $("#library-channels").hidden = usingSavedList || !available.length;
   $("#channel-note").textContent = available.length ? "" : "Follow a channel to add it to your playlist.";
   syncChannelOptions();
 }
@@ -1947,6 +1976,19 @@ $("#library-channel-options").onchange = $("#channel-options").onchange = async 
   }
 };
 
+function saveOfflineCatalog(worker) {
+  if (!worker || usingSavedList || !lastTrackList || clearCache.disabled || missingChannels.length) return;
+  const payload = JSON.parse(lastTrackList);
+  if (CFG.accounts && payload.listener !== (account?.id ?? null)) return;
+  catalogCleared = false;
+  worker.postMessage({ type: "save-catalog", catalog: {
+    managed: CFG.accounts, listener: account?.id ?? null,
+    tracks: CFG.accounts ? payload.tracks : payload,
+    channels: [...channelInfo.values()],
+    favorites: account ? [...favs] : [], blacklist: account ? blacklistEntries() : [],
+  } });
+}
+
 async function load(poll = false, force = false) {
   if (loading && !force) return;
   loading = true;
@@ -1954,28 +1996,42 @@ async function load(poll = false, force = false) {
   const followVersion = followRevision;
   try {
     const url = CFG.accounts ? "/api/catalog" : "/api/tracks";
-    const cache = CFG.accounts || clearCache.disabled ? null : await window.caches?.open("tw-library").catch(() => null);
-    const saved = await cache?.match(url).catch(() => null);
     let response;
-    try {
-      response = await fetch(url, {
-        headers: poll ? { "X-Poll": "1" } : undefined,
-        signal: saved ? AbortSignal.timeout?.(4000) : undefined,
-      });
-    } catch (error) {
-      if (!saved) throw error;
-      response = saved;
+    if (navigator.onLine) {
+      try {
+        const headers = poll ? { "X-Poll": "1" } : {};
+        if (poll && CFG.accounts && lastTrackList && !usingSavedList && !loadError && !force) {
+          if (catalogTag) headers["If-None-Match"] = catalogTag;
+          if (catalogParts) headers["X-Catalog-Parts"] = catalogParts;
+        }
+        response = await fetch(url, {
+          headers,
+          signal: AbortSignal.timeout?.(10000),
+        });
+      } catch { /* The offline index also works when the network is unreachable. */ }
     }
-    if (!response.ok && saved) response = saved;
-    if (!response.ok) {
+    if (response?.status === 304) return;
+    if (response && !response.ok) {
       const problem = await response.json().catch(() => ({}));
       throw new Error(problem.error === "busy"
         ? "The server is at its hourly listener limit. Try again later."
         : problem.detail || "Could not load tracks.");
     }
-    const fromCache = response === saved;
-    const missing = (response.headers.get("X-Unavailable-Channels") || "").split(",").filter(Boolean);
-    const data = await response.clone().text();
+    const fromCache = !response;
+    const missing = (response?.headers.get("X-Unavailable-Channels") || "").split(",").filter(Boolean);
+    let data;
+    if (fromCache) {
+      const worker = navigator.serviceWorker?.controller || await offlineWorker;
+      if (!worker) throw new Error("Offline storage is unavailable in this browser.");
+      const { library } = await offlineCacheMessage(worker, "offline-library");
+      if (account && library.listener !== account.id) {
+        library.tracks = [];
+        library.channels = [];
+      }
+      data = JSON.stringify(CFG.accounts ? library : library.tracks);
+    } else {
+      data = await response.text();
+    }
     if (version !== loadVersion) return;
     const changed = data !== lastTrackList || missing.join(",") !== missingChannels.join(",") ||
       fromCache !== usingSavedList || loadError;
@@ -1983,11 +2039,29 @@ async function load(poll = false, force = false) {
       const payload = JSON.parse(data);
       const items = CFG.accounts ? payload.tracks : payload;
       if (!Array.isArray(items)) throw new Error("Could not load tracks.");
-      if (CFG.accounts && payload.listener !== (account?.id ?? null)) {
+      if (!fromCache && CFG.accounts && payload.listener !== (account?.id ?? null)) {
         await refreshAccount();
         if (version !== loadVersion || payload.listener !== (account?.id ?? null)) return;
       }
+      if (CFG.accounts && !fromCache) {
+        if (payload.unchanged?.length) {
+          const retained = new Set(payload.unchanged);
+          const previous = JSON.parse(lastTrackList);
+          for (const track of previous.tracks) {
+            if (retained.has(track.channel)) items.push(track);
+          }
+          const order = new Map(payload.channels.map((channel, index) => [channel.id, index]));
+          items.sort((a, b) => (a.date === b.date ? order.get(a.channel) - order.get(b.channel)
+            : a.date < b.date ? 1 : -1));
+          payload.unchanged = [];
+          data = JSON.stringify(payload);
+        }
+        catalogTag = response.headers.get("ETag");
+        catalogParts = Object.values(payload.parts || {}).slice(0, 100).join(",");
+      }
       usingSavedList = fromCache;
+      offlineListener = fromCache ? payload.listener ?? null : null;
+      if (fromCache && guestAccountDialog.open) guestAccountDialog.close();
       if (CFG.accounts) {
         channels.clear();
         channelInfo.clear();
@@ -1995,7 +2069,7 @@ async function load(poll = false, force = false) {
           channels.set(channel.id, channel.title);
           channelInfo.set(channel.id, channel);
         }
-        if (account && followVersion === followRevision) {
+        if (!fromCache && account && followVersion === followRevision) {
           follows = new Map(payload.follows.map(({ channel_id, selected }) => [channel_id, selected]));
         }
       }
@@ -2015,13 +2089,29 @@ async function load(poll = false, force = false) {
         LS.set("favs", [...favs]);
       }
       T = items.map((t) => ({ ...t, id: trackKey(t), artistKey: artistKey(t.artist) }));
+      playlists = publicPlaylists(T, channelInfo, CFG.accounts);
       lastTrackList = data;
       missingChannels = missing;
       loadError = "";
-      if (!account) applyGuestFollows();
+      if (!fromCache && !account) applyGuestFollows();
+      if (!fromCache) {
+        offlineWorker?.then(worker => {
+          if (version === loadVersion) saveOfflineCatalog(worker);
+        });
+      } else if (offlineListener && !account) {
+        favs = new Set(payload.favorites);
+        loadBlacklist(payload.blacklist || []);
+      }
+      if (fromCache) {
+        cancelTrackWait();
+        if (playlistChannel && !channels.has(playlistChannel) && !playlists.has(playlistChannel)) playlistChannel = null;
+      }
       updateProfileFollowers();
-      if (cur !== null && !playable(cur)) clearPlayer();
+      if (cur !== null && !playable(cur) && !(fromCache && !au.paused)) clearPlayer();
       else discardQueuedTracks(isBlacklisted);
+      const updated = byId(cur);
+      if (updated && (updated.title !== currentTrack?.title || updated.artist !== currentTrack?.artist ||
+          updated.cover_revision !== currentTrack?.cover_revision)) deck(updated);
       showChannelOptions();
       updateChannelLinks();
       render();
@@ -2032,14 +2122,11 @@ async function load(poll = false, force = false) {
         const key = typeof last === "number" ? legacyChannel + ":" + last : last;
         const shared = playable(sharedKey);
         const t = shared || playable(key);
-        if (t && (shared || activeChannels().includes(t.channel))) {
+        if (t && (shared || fromCache || activeChannels().includes(t.channel))) {
           cur = t.id;
           deck(t);
         }
       }
-    }
-    if (cache && !fromCache && (!missing.length || !saved)) {
-      await cache.put(url, response).catch(() => {});
     }
   } catch (error) {
     if (version === loadVersion && (!poll || lastTrackList === undefined)) {
@@ -2058,6 +2145,25 @@ const trackMenu = $("#track-menu");
 let menuTrack;
 let menuAnchor;
 
+for (const button of $$(".current-menu")) {
+  button.onclick = () => openTrackMenu(currentTrack, button);
+}
+
+function showPlatforms(show) {
+  $("#track-actions").hidden = show;
+  $("#track-platforms").hidden = !show;
+  $("#track-view").setAttribute("aria-expanded", String(show));
+  if (trackMenu.open) $(show ? "#track-apple" : "#track-view").focus();
+}
+
+$("#track-view").onclick = () => showPlatforms(true);
+$("#track-back").onclick = () => showPlatforms(false);
+trackMenu.oncancel = (event) => {
+  if ($("#track-platforms").hidden) return;
+  event.preventDefault();
+  showPlatforms(false);
+};
+
 function openTrackMenu(track, opener) {
   if (!track) return;
   menuTrack = track;
@@ -2068,10 +2174,22 @@ function openTrackMenu(track, opener) {
   const target = channel?.invite_only ? /^\d+$/.test(channel.telegram_channel_id || "") && `c/${channel.telegram_channel_id}`
     : /^[a-z0-9_]+$/.test(track.channel) && track.channel;
   const message = track.id.split(":").at(-1);
-  const telegram = $("#track-telegram");
-  telegram.hidden = !target || !/^\d+$/.test(message);
-  if (!telegram.hidden) telegram.href = `https://t.me/${target}/${message}`;
-  else telegram.removeAttribute("href");
+  const telegramUrl = target && /^\d+$/.test(message) ? `https://t.me/${target}/${message}` : null;
+  showPlatforms(false);
+  $("#track-view").hidden = !track.credits_revision;
+  if (track.credits_revision) {
+    const query = encodeURIComponent(track.title + " " + track.artist);
+    const links = track.platform_links || {};
+    $("#track-apple").href = links.apple || "https://music.apple.com/us/search?term=" + query;
+    $("#track-spotify").href = links.spotify || "https://open.spotify.com/search/" + query;
+    $("#track-soundcloud").href = links.soundcloud || "https://soundcloud.com/search/sounds?q=" + query;
+    $("#track-youtube-music").href = links.youtube_music || "https://music.youtube.com/search?q=" + query;
+  }
+  for (const link of [$("#track-telegram"), $("#platform-telegram")]) {
+    link.hidden = !telegramUrl || (link.id === "track-telegram" && !!track.credits_revision);
+    if (link.hidden) link.removeAttribute("href");
+    else link.href = telegramUrl;
+  }
   $("#queue-next-label").textContent = queuedNext === track.id ? "Remove from next" : "Play next";
   trackMenu.showModal();
   menuAnchor = opener;
@@ -2093,7 +2211,7 @@ addEventListener("resize", positionTrackMenu);
 new ResizeObserver(positionTrackMenu).observe(trackMenu);
 
 trackMenu.onclick = (event) => {
-  if (event.target === trackMenu || event.target.closest("#track-download, #track-telegram")) trackMenu.close();
+  if (event.target === trackMenu || event.target.closest("a")) trackMenu.close();
 };
 $("#queue-next").onclick = () => {
   queuedNext = queuedNext === menuTrack.id ? null : menuTrack.id;
@@ -2139,6 +2257,7 @@ function renderBlacklist() {
 }
 
 async function changeBlacklist(entries, remove = false) {
+  if (offlineListener) throw new Error("Connect to update your account blacklist.");
   const listener = account?.id;
   if (listener) await communityApi("/blacklist", remove ? "DELETE" : "PUT", remove ? entries[0] : entries);
   if (account?.id !== listener) return false;
@@ -2147,6 +2266,7 @@ async function changeBlacklist(entries, remove = false) {
     else blacklist[kind].set(key, label);
   }
   blacklistRevision++;
+  if (listener) saveOfflineCatalog(navigator.serviceWorker?.controller);
   if (!listener) LS.set("blacklist", blacklistEntries());
   if (!remove) {
     blacklistDialog.close();
@@ -2356,8 +2476,10 @@ function recordListening(a) {
     if (offlineWorker) {
       const [channel, id] = track.id.split(":");
       const duration = durationOf(track) || a.duration;
-      offlineWorker.then((worker) => worker?.postMessage({ type: "track-played", channel, id, duration, managed: CFG.accounts }))
-        .catch(() => {});
+      offlineWorker.then(worker => {
+        if (catalogCleared) saveOfflineCatalog(worker);
+        worker?.postMessage({ type: "track-played", channel, id, duration, managed: CFG.accounts });
+      }).catch(() => {});
     }
   }
   playCounted = true;
@@ -2367,10 +2489,11 @@ function recordListening(a) {
 }
 
 function saveListening() {
-  if (!dirty) return pendingListeningSave;
+  if (!dirty || (account && !navigator.onLine)) return pendingListeningSave;
   dirty = false;
   lastSave = performance.now();
   if (!account) {
+    if (offlineListener) return;
     LS.set(sessionKey, listening);
     return;
   }
@@ -2551,7 +2674,8 @@ function showPage(focus = false) {
   const requested = route.split(/[/?]/, 1)[0];
   const page = requested === "account" ? "profile"
     : ["library", "settings", "profile", "explore", "invite", "notifications"].includes(requested) ? requested : "home";
-  const navRoute = page === "explore" && route.startsWith("explore/") ? "explore/~channels" : page;
+  const navRoute = route.startsWith("explore/~playlists") ? "explore/~playlists"
+    : page === "explore" && route.startsWith("explore/") ? "explore/~channels" : page;
   for (const link of $$(".navigation a, .home-links a")) {
     if (link.hash === "#" + navRoute) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -2562,10 +2686,10 @@ function showPage(focus = false) {
   const returnY = channelOrigin?.route === route ? channelOrigin.y : 0;
   if (channelOrigin?.detail !== route) channelOrigin = undefined;
   if (page === "explore") {
-    const origin = channelOrigin?.route || "explore/~channels";
+    const origin = channelOrigin?.route || (route.startsWith("explore/~playlists/") ? "explore/~playlists" : "explore/~channels");
     const back = $("#explore-back");
     back.href = "#" + origin;
-    back.textContent = "← " + (origin === "library" ? "Library" : origin === "explore" ? "For You" : "Discover channels");
+    back.textContent = "← " + (origin.startsWith("explore/~playlists") ? "Playlists" : origin === "library" ? "Library" : origin === "explore" ? "For You" : "Discover channels");
   }
   if (page === "profile") renderProfile();
   renderCommunityPage(page);

@@ -25,3 +25,8 @@ venv/
 Thumbs.db
 .vercel
 .env*
+
+.netlify/
+.wrangler/
+dist/
+supabase/.temp/

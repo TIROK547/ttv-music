@@ -48,7 +48,7 @@ self.addEventListener("fetch", (event) => {
         .then((cached) => cached || fetch(request)));
     } else if (/^\/api\/(media\/)?cover\/\d+$/.test(url.pathname) && url.searchParams.has("channel")) {
       event.respondWith(serveCover(event, url.pathname.startsWith("/api/media/")));
-    } else if (/^\/api\/lyrics\/\d+$/.test(url.pathname)) {
+    } else if (/^\/api\/(media\/)?lyrics\/\d+$/.test(url.pathname)) {
       event.respondWith(loadLyrics(url).then((response) => response.clone()));
     }
   }
@@ -69,6 +69,7 @@ const pendingLyrics = new Map();
 let cacheEpoch = 0;
 
 async function canUseSavedMedia(url) {
+  if (self.navigator.onLine === false) return true;
   // A redirect confirms access. If the server can't be reached, use the offline copy.
   try {
     const check = await fetch(url, {
@@ -116,7 +117,10 @@ function loadLyrics(url) {
     const job = (async () => {
       const cache = await caches.open(LYRICS).catch(() => null);
       const cached = await cache?.match(key).catch(() => undefined);
-      if (cached) return cached;
+      if (cached && (!key.pathname.includes("/media/") ||
+          await canUseSavedMedia(new URL(key.href.replace("/lyrics/", "/stream/"))))) {
+        if (epoch === cacheEpoch) return cached;
+      }
       const response = await fetch(url);
       if (cache && response.ok) {
         const result = await response.clone().json().catch(() => null);
@@ -159,6 +163,7 @@ function openAudioDB() {
 }
 
 async function serveAudio(request, managed) {
+  const epoch = cacheEpoch;
   let audio, db;
   try {
     db = await openAudioDB();
@@ -172,6 +177,7 @@ async function serveAudio(request, managed) {
     }).catch(() => {});
     return fetch(request);
   }
+  if (epoch !== cacheEpoch) return fetch(request);
   return audioResponse(audio, request);
 }
 
@@ -215,7 +221,7 @@ function trackWrite(db, stores, change) {
 const pendingAudio = new Map();
 let downloads = Promise.resolve();
 
-async function recordPlay(url) {
+async function saveAudio(url, played) {
   const epoch = cacheEpoch;
   const db = await openAudioDB();
   if (epoch !== cacheEpoch) return;
@@ -225,14 +231,16 @@ async function recordPlay(url) {
     const lookup = tracks.get(url);
     lookup.onsuccess = () => {
       track = lookup.result || { url, size: 0, plays: 0 };
-      track.plays++;
+      if (played) track.plays++;
       track.lastPlayed = Date.now();
       tracks.put(track);
     };
   });
-  if (track.size) return;
+  if (track.size || epoch !== cacheEpoch || self.navigator.onLine === false) return;
   if (!pendingAudio.has(url)) {
-    const job = downloads.then(() => downloadAudio(db, url, epoch)).finally(() => pendingAudio.delete(url));
+    const job = downloads.then(() => downloadAudio(db, url, epoch)).finally(() => {
+      if (pendingAudio.get(url) === job) pendingAudio.delete(url);
+    });
     pendingAudio.set(url, job);
     downloads = job.catch(() => {});
   }
@@ -274,7 +282,8 @@ async function downloadAudio(db, url, epoch) {
     return;
   }
   const blob = await response.blob();
-  if (!blob.size || epoch !== cacheEpoch) return;
+  const length = Number(response.headers.get("Content-Length"));
+  if (!blob.size || (length && !response.headers.get("Content-Encoding") && blob.size !== length) || epoch !== cacheEpoch) return;
 
   await trackWrite(db, ["tracks", "audio", "settings"], (tx) => {
     const tracks = tx.objectStore("tracks");
@@ -346,7 +355,77 @@ async function cacheUsage() {
   return bytes;
 }
 
+// Use complete blobs as the source of truth. Failed and evicted downloads
+// still have play counters in "tracks" and must never appear as playable.
+async function offlineLibrary(managed) {
+  const db = await openAudioDB();
+  const tx = db.transaction(["audio", "settings"]);
+  const catalog = tx.objectStore("settings").get("catalog");
+  const urls = tx.objectStore("audio").getAllKeys();
+  await new Promise((resolve, reject) => {
+    tx.oncomplete = resolve;
+    tx.onabort = () => reject(tx.error);
+  });
+  const saved = catalog.result;
+  const keys = new Set(urls.result);
+  const tracks = [], channels = [];
+  if (saved?.managed === managed) {
+    for (const track of saved.tracks) {
+      if (keys.delete(streamUrl(track, managed))) tracks.push({ ...track, ready: true });
+    }
+    const ids = new Set(tracks.map(track => track.channel));
+    channels.push(...saved.channels.filter(channel => ids.has(channel.id)));
+  }
+  // Old installs have audio but no cached catalog until their next online visit.
+  if (!saved) {
+    for (const key of keys) {
+      const url = new URL(key);
+      const id = url.pathname.split("/").pop();
+      const channel = url.searchParams.get("channel");
+      if (url.pathname.includes("/media/") !== managed || !/^\d+$/.test(id) || !/^[a-z0-9_]+$/i.test(channel)) continue;
+      tracks.push({ id: Number(id), channel, title: "Track " + id, artist: "", date: "", ready: true });
+    }
+  }
+  return {
+    tracks, channels, listener: saved?.listener ?? null,
+    favorites: saved?.favorites || [], blacklist: saved?.blacklist || [],
+  };
+}
+
+function streamUrl({ channel, id }, managed) {
+  const path = managed ? "/api/media/stream/" : "/api/stream/";
+  return new URL(path + id + "?" + new URLSearchParams({ channel }), self.location.origin).href;
+}
+
+async function saveCatalog(data) {
+  const epoch = cacheEpoch;
+  const db = await openAudioDB();
+  if (epoch !== cacheEpoch) return;
+  await trackWrite(db, ["settings", "tracks", "audio"], (tx) => {
+    const settings = tx.objectStore("settings");
+    const previous = settings.get("catalog");
+    previous.onsuccess = () => {
+      const old = previous.result;
+      if (old && (old.listener !== data.listener || old.managed !== data.managed)) {
+        tx.objectStore("tracks").clear();
+        tx.objectStore("audio").clear();
+      }
+      settings.put(data, "catalog");
+    };
+  });
+}
+
 self.addEventListener("message", (event) => {
+  const message = event.data;
+  if (message?.type === "offline-library") {
+    event.waitUntil(offlineLibrary(message.managed).then(library => event.ports[0].postMessage({ ok: true, library }),
+      () => event.ports[0].postMessage({ ok: false })));
+    return;
+  }
+  if (message?.type === "save-catalog") {
+    event.waitUntil(saveCatalog(message.catalog));
+    return;
+  }
   if (event.data?.type === "cache-usage") {
     event.waitUntil(cacheUsage().then((bytes) => event.ports[0]?.postMessage({ ok: true, bytes }),
       () => event.ports[0]?.postMessage({ ok: false })));
@@ -354,10 +433,14 @@ self.addEventListener("message", (event) => {
   }
   if (event.data?.type === "clear-cache") {
     cacheEpoch++;
+    pendingAudio.clear();
+    pendingLyrics.clear();
+    downloads = Promise.resolve();
     event.waitUntil(Promise.all([
       caches.delete(COVERS),
       caches.delete(LYRICS),
-      openAudioDB().then((db) => trackWrite(db, ["tracks", "audio"], (tx) => {
+      openAudioDB().then((db) => trackWrite(db, ["tracks", "audio", "settings"], (tx) => {
+        tx.objectStore("settings").delete("catalog");
         tx.objectStore("tracks").clear();
         tx.objectStore("audio").clear();
       })),
@@ -369,13 +452,17 @@ self.addEventListener("message", (event) => {
     event.waitUntil(cacheLimitMessage(event));
     return;
   }
-  if (event.data?.type !== "track-played") return;
-  const { id, channel, duration, managed } = event.data;
+  if (!["track-played", "preload"].includes(message?.type)) return;
+  const { id, channel, duration, managed } = message;
   if (!/^\d+$/.test(id) || !/^[a-z0-9_]+$/i.test(channel)) return;
+  const audio = streamUrl(message, managed);
+  if (message.type === "preload") {
+    event.waitUntil(saveAudio(audio, false).catch(() => {}).finally(() => event.ports[0]?.postMessage({ ok: true })));
+    return;
+  }
+  if (managed) return event.waitUntil(saveAudio(audio, true).catch(() => {}));
   const params = new URLSearchParams({ channel });
-  const audio = new URL(`/api/${managed ? "media/" : ""}stream/${id}?${params}`, self.location.origin);
-  if (managed) return event.waitUntil(recordPlay(audio.href).catch(() => {}));
   if (duration > 0 && duration <= 86400) params.set("duration", duration);
   const lyrics = new URL(`/api/lyrics/${id}?${params}`, self.location.origin);
-  event.waitUntil(Promise.allSettled([recordPlay(audio.href), loadLyrics(lyrics)]));
+  event.waitUntil(Promise.allSettled([saveAudio(audio, true), loadLyrics(lyrics)]));
 });

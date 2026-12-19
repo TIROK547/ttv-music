@@ -1338,6 +1338,7 @@ body > #deck .dock-track, #full-player .player-bar, #full-player .stage { touch-
   color: var(--tx);
   box-shadow: 0 6px 24px #0005;
 }
+#track-view [data-ic="right"] { margin-inline-start: auto; }
 #track-menu::backdrop { background: transparent; }
 .track-menu-title {
   color: var(--dim);

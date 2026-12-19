@@ -9,7 +9,21 @@ from telethon import errors
 from telethon.tl.types import Channel
 
 from library import Library
-from scripts.sync_library import S3Bucket, StoredObject, sync_library
+from scripts.sync_library import S3Bucket, StoredObject, music_tags, sync_library
+
+
+class MusicTagsTest(unittest.TestCase):
+    @patch("scripts.sync_library.File")
+    def test_prefers_original_release_and_preserves_multiple_genres(self, read_file):
+        read_file.return_value.tags = {
+            "genre": ["Rock", "Indie"], "originaldate": ["1996-05-01"], "date": ["2024"],
+        }
+        self.assertEqual(music_tags("reissue.mp3"), ("Rock; Indie", 1996))
+
+    @patch("scripts.sync_library.File")
+    def test_missing_or_unusable_dates_do_not_create_a_decade(self, read_file):
+        read_file.return_value.tags = {"date": ["unknown", "2099"]}
+        self.assertEqual(music_tags("untagged.mp3"), ("", None))
 
 
 class ListObjectsTest(unittest.TestCase):

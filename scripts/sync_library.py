@@ -262,6 +262,27 @@ def track_metadata(message: Message, prefix: str) -> tuple[PublishedTrack, str]:
     ), f"{prefix}/tracks/{message.id}-{message.document.id}"
 
 
+def music_tags(source, **options) -> tuple[str, int | None]:
+    """Read embedded tags. The Telegram message date is unrelated to the release."""
+    try:
+        audio = File(source, easy=True, **options)
+        tags = audio.tags if audio is not None and audio.tags else {}
+        genre = "; ".join(str(value).strip() for value in tags.get("genre", []))[:160]
+        for field in ("originaldate", "releasedate", "date", "year"):
+            for value in tags.get(field, []):
+                match = re.match(r"^(19\d{2}|20\d{2})(?:$|[-/ .])", str(value).strip())
+                if match and int(match[1]) <= datetime.now(UTC).year:
+                    return genre, int(match[1])
+        return genre, None
+    except (MutagenError, ValueError, EOFError):
+        return "", None
+
+
+def stored_music_tags(storage: S3Bucket, key: str, size: int) -> tuple[str, int | None]:
+    with io.BufferedReader(StoredAudio(storage, key, size), buffer_size=64 * 1024) as source:
+        return music_tags(source, filename=key)
+
+
 async def publish_track(
     tg: TelegramClient,
     message: Message,
@@ -306,6 +327,7 @@ async def publish_track(
         size = local.stat().st_size
         if not size or (file.size and size != file.size):
             raise RuntimeError(f"Incomplete Telegram download for track {message.id}")
+        track.genre, track.release_year = await asyncio.to_thread(music_tags, local)
         if not duration:
             duration = await asyncio.to_thread(read_duration, local)
         if not has_cover_result:
@@ -315,6 +337,8 @@ async def publish_track(
         await asyncio.to_thread(storage.upload_file, audio_path, local, content_type, filename)
     else:
         size = stored_audio.size
+        if previous and str(previous.audio_url) == audio_url:
+            track.genre, track.release_year = previous.genre, previous.release_year
         if not duration or not has_cover_result:
             duration, embedded = await asyncio.to_thread(
                 inspect_stored_audio, storage, audio_path, size, duration,
