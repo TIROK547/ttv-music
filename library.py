@@ -30,6 +30,8 @@ class OfficialMetadata(BaseModel):
     artist: str
     recording_id: str
     groups: tuple[str, ...]
+    album: str = ""
+    deezer_cover: str = ""
     platform_links: dict[str, AnyHttpUrl] | None = None
     cover_url: AnyHttpUrl | None = None
 
@@ -40,6 +42,7 @@ class PublishedTrack(Track):
     cover_version: int = 0
     official: OfficialMetadata | None = None
     metadata_retry_at: datetime | None = None
+    metadata_version: int = 0
 
     @classmethod
     def for_player(cls, data):

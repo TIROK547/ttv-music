@@ -70,3 +70,15 @@ class LyricsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parse_lrc("[00:12.50][00:03.5]<00:03.5>سلام\n[offset:+500]\n[00:05]\n[01:12]Out of range", 20), [
             {"time": 3, "text": "سلام"}, {"time": 4.5, "text": ""}, {"time": 12, "text": "سلام"},
         ])
+
+    async def test_album_lookup_checks_timing_and_falls_back_to_search(self):
+        def respond(request):
+            if request.url.path == "/api/get":
+                self.assertEqual(request.url.params["album_name"], "Album")
+                return httpx.Response(200, json=record(1, "Song", "Artist", 170, timed="[00:01]Album"))
+            return httpx.Response(200, json=[record(2, "Song", "Artist", 180, timed="[00:01]Search")])
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            for duration, line in [(170, "Album"), (180, "Search")]:
+                result = await find_lyrics(client, "Song", "Artist", duration, album="Album")
+                self.assertEqual(result["lines"][0]["text"], line)

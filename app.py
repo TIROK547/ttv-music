@@ -388,7 +388,8 @@ async def track_lyrics(
     track = await get_track(request, tid, channel)
     try:
         async with asyncio.timeout(18):
-            result = await find_lyrics(request.app.state.http, track.title, track.artist, track.duration or duration)
+            result = await find_lyrics(request.app.state.http, track.title, track.artist, track.duration or duration,
+                                       album=track.official.album if track.official else "")
     except (TimeoutError, httpx.HTTPError, ValueError) as error:
         retry = error.response.headers.get("Retry-After") if isinstance(error, httpx.HTTPStatusError) else None
         headers = {"Retry-After": retry} if retry else None

@@ -20,6 +20,7 @@ from telethon.tl.types import Channel, InputMessagesFilterMusic, PeerChannel
 from accounts import one, rows
 from library import PublishedTrack
 from lyrics import CLIENT
+from scripts.catalog_match import store_cover, store_metadata
 from scripts.official_metadata import find_recording, front_cover, recording_links
 from scripts.sync_library import (
     PrivateChannelMembershipRequired, S3Bucket, download_telegram_media, private_invite_entity,
@@ -205,6 +206,7 @@ async def discover_page(tg, db, storage, channel, entity, prefix, deadline):
             track.duration = track.duration or saved.duration
             track.genre, track.release_year = saved.genre, saved.release_year
             if (track.title, track.artist) == (saved.title, saved.artist):
+                track.metadata_version = saved.metadata_version
                 track.official, track.metadata_retry_at = saved.official, saved.metadata_retry_at
             elif saved.official:
                 replaced.append(saved.official.model_dump(mode="json"))
@@ -333,12 +335,18 @@ async def enrich_tracks(db, storage):
     # collect_once holds the advisory lock. Pace searches across this batch and
     # keep external requests out of both database transactions and playback.
     pending = await rows(db, """
-        select c.id as channel, t.generation, t.id, t.document_id, t.data
+        select c.id as channel, c.visibility, t.generation, t.id, t.document_id, t.data
         from music.import_tracks t join music.channels c using (generation)
         where c.status = 'approved' and t.data->>'audio_url' is not null
-          and (t.data->'official'->>'cover_url' is null or t.data->'official'->>'platform_links' is null)
-          and coalesce((t.data->>'metadata_retry_at')::timestamptz, '-infinity') <= now()
-        order by (t.data->>'cover_url' is null) desc, t.data->>'date' desc, t.id desc
+          and (
+            (c.visibility = 'public' and coalesce(t.data->>'metadata_version', '0') = '0')
+            or (coalesce((t.data->>'metadata_retry_at')::timestamptz, '-infinity') <= now()
+                and (c.visibility = 'public' or t.data->'official'->>'cover_url' is null
+                     or t.data->'official'->>'platform_links' is null))
+          )
+        order by (t.data->>'metadata_retry_at' is null) desc,
+                 coalesce(t.data->>'metadata_version', '0'), (t.data->>'cover_url' is null) desc,
+                 t.data->>'date' desc, t.id desc
         limit 4
         """)
     if not pending:
@@ -356,31 +364,55 @@ async def enrich_tracks(db, storage):
             image = None
             delay = timedelta(days=30)
             throttled = False
+            public = row["visibility"] == "public"
+            retry = False
+            need_relations = not match or match.platform_links is None
+            if public:
+                try:
+                    async with asyncio.timeout(9):
+                        match, retry = await store_metadata(client, track, match)
+                except (TimeoutError, httpx.HTTPError, KeyError, ValueError, TypeError) as error:
+                    logger.warning("Store lookup failed (%s)", type(error).__name__)
+                    retry = True
             try:
                 async with asyncio.timeout(12):
                     if not match:
                         match = await find_recording(client, track)
                     if match and not match.cover_url:
-                        for group in match.groups:
-                            image = await front_cover(client, group)
-                            if image:
-                                break
+                        if public and match.deezer_cover:
+                            image = await store_cover(client, match.deezer_cover)
+                            group = match.deezer_cover
+                        if not image:
+                            for group in match.groups:
+                                image = await front_cover(client, group)
+                                if image:
+                                    break
                 if match and image:
                     prefix = channel_prefix(row["channel"], row["generation"])
                     key = f"{prefix}/tracks/{track.id}-{row['document_id']}/official-{group}.jpg"
                     await asyncio.to_thread(storage.upload_bytes, key, image, "image/jpeg")
                     match.cover_url = AnyHttpUrl(storage.url(key))
-                if match and match.platform_links is None:
-                    if not track.official:
-                        await asyncio.sleep(1.1)
-                    match.platform_links = await recording_links(client, match.recording_id)
             except Exception as error:
-                # Keep verified credits and artwork when a later lookup fails.
-                delay = timedelta(minutes=10)
+                retry = True
                 status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None
                 throttled = status in (429, 503)
-                logger.warning("Recording, artwork or platform lookup failed (%s)", status or type(error).__name__)
+                logger.warning("Recording or artwork lookup failed (%s)", status or type(error).__name__)
+            if match and match.groups and need_relations and not throttled:
+                try:
+                    if not track.official:
+                        await asyncio.sleep(1.1)
+                    links = await recording_links(client, match.recording_id)
+                    match.platform_links = {**links, **(match.platform_links or {})}
+                except (httpx.HTTPError, KeyError, TypeError, ValueError) as error:
+                    retry = True
+                    status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None
+                    throttled = status in (429, 503)
+                    logger.warning("Platform lookup failed (%s)", type(error).__name__)
+            if retry:
+                delay = timedelta(minutes=10)
             update = {"metadata_retry_at": (datetime.now(UTC) + delay).isoformat()}
+            if public:
+                update["metadata_version"] = 1
             if match:
                 update["official"] = match.model_dump(mode="json")
             await db.execute("""

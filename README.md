@@ -82,7 +82,11 @@ In `/admin`, listening time uses synced playback history. Active site time is es
 
 [Supabase Cron](https://supabase.com/docs/guides/cron/quickstart) can run this schedule with Vercel Hobby. To check the first run, inspect Vercel's function logs and `net._http_response` in Supabase. An overlapping call reports `{"busy":true}`. An approved playlist stays available while a worker is importing audio or refreshing its metadata.
 
-The collector checks up to four ready tracks per run across approved channels, starting with missing covers. It searches [MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_API) for recordings and requests front artwork from the [Cover Art Archive](https://musicbrainz.org/doc/Cover_Art_Archive/API). No API key is needed for noncommercial use. The importer keeps original track details in Supabase and saves matched credits and a separate S3 cover under `data.official`. Uncertain matches keep their original details. Failed requests retry after ten minutes and missing results after thirty days. Audio files stay unchanged.
+The collector checks up to four ready tracks per run. For public channels it searches Deezer and the [Apple Search API](https://performance-partners.apple.com/search-api) for the title and lead artist, then checks the artist, recording version and duration. It uses Deezer artwork and Apple Music song IDs when available. It keeps existing [MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_API) credits and falls back to MusicBrainz and the [Cover Art Archive](https://musicbrainz.org/doc/Cover_Art_Archive/API) for unmatched tracks. Private channels use only the existing MusicBrainz and Cover Art Archive lookups.
+
+Spotify opens a direct link from MusicBrainz when available. Otherwise it searches by title and artist. Neither path requires Spotify API credentials. The lyrics player tries an album and duration lookup in LRCLIB before searching by title and artist.
+
+The importer preserves the original Supabase tags and audio. It stores verified credits and separate S3 artwork under `data.official`. Existing public tracks get one new pass in the normal collection batches, even if an earlier lookup set a future retry date. Failed lookups retry after ten minutes and public metadata refreshes after thirty days.
 
 For featured channels, the Vercel worker builds ZIPs up to 64 MiB after the whole playlist is ready. Existing ZIP links stay available until a replacement is published. To refresh larger ZIPs, run `python -m scripts.collect` on a machine with the same collector environment and sufficient temporary disk space. It shares the database lock with Vercel.
 
@@ -176,7 +180,7 @@ Open **…** in the library or Now Playing to play a track next, download it,
 share its link and QR code, or blacklist it. Selecting another track to play
 next replaces the current selection.
 
-For tracks matched to a MusicBrainz recording, **View in…** opens a choice of
+For tracks with verified credits, **View in…** opens a choice of
 Apple Music, Spotify, SoundCloud, YouTube Music, and Telegram. Telegram opens the original
 post when available. The collector saves direct streaming links
 from the recording when available. Otherwise, the selected service opens a

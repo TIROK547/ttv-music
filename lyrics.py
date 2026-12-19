@@ -61,7 +61,7 @@ def parse_lrc(value: str, duration: float) -> list[dict]:
     return [{"time": start, "text": text} for start, text in sorted(cues.items())]
 
 
-async def find_lyrics(client: httpx.AsyncClient, title: str, artist: str, duration: float) -> dict:
+async def find_lyrics(client: httpx.AsyncClient, title: str, artist: str, duration: float, *, album: str = "") -> dict:
     raw_title = title.strip()
     artist = artist.strip()
     title = clean_title(raw_title)
@@ -88,6 +88,23 @@ async def find_lyrics(client: httpx.AsyncClient, title: str, artist: str, durati
         (raw_title, artist), (title, artist), (query_title, lead), (query_title, ""),
         *alternate, ("", f"{query_title} {lead}".strip()), *keywords,
     ))
+    # Exact album queries can find recordings outside LRCLIB's first search page.
+    if album and artist and duration:
+        try:
+            response = await client.get("https://lrclib.net/api/get", headers={"User-Agent": CLIENT}, timeout=3,
+                                        params={"track_name": raw_title, "artist_name": artist,
+                                                "album_name": album, "duration": round(duration)})
+            if response.is_success:
+                item = response.json()
+                if (isinstance(item, dict) and isinstance(item.get("duration"), (int, float))
+                        and abs(item["duration"] - duration) <= 2
+                        and normalized(item.get("trackName") or "") == normalized(raw_title)
+                        and normalized(item.get("artistName") or "") == expected_artist
+                        and isinstance(item.get("syncedLyrics"), str)):
+                    if cues := parse_lrc(item["syncedLyrics"], duration):
+                        return {"status": "synced", "lines": cues}
+        except (httpx.HTTPError, ValueError):
+            pass
     matches = {}
     for index, (track_name, artist_name) in enumerate(searches):
         if index:

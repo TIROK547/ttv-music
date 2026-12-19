@@ -15,6 +15,7 @@ import psycopg
 from botocore.exceptions import ClientError
 from fastapi.testclient import TestClient
 from PIL import Image
+from pydantic import AnyHttpUrl
 from psycopg.rows import dict_row
 from telethon.tl.types import Channel, ChatInviteAlready
 
@@ -750,7 +751,8 @@ class AccountsTest(unittest.TestCase):
 
         match = OfficialMetadata(title="Correct title", artist="Correct credit", recording_id=str(uuid4()),
                                  groups=(str(uuid4()),))
-        with patch.object(collect, "find_recording", return_value=match) as lookup, \
+        with patch.object(collect, "store_metadata") as stores, \
+                patch.object(collect, "find_recording", return_value=match) as lookup, \
                 patch.object(collect, "recording_links", return_value={}) as links, \
                 patch.object(collect, "front_cover", side_effect=[TimeoutError(), b"official"]) as artwork:
             self.client.portal.call(enrich)
@@ -768,6 +770,7 @@ class AccountsTest(unittest.TestCase):
             self.client.portal.call(enrich)
             self.client.portal.call(discover)
             self.client.portal.call(enrich)
+            stores.assert_not_awaited()
             lookup.assert_awaited_once()
             self.assertEqual(artwork.await_count, 2)
             links.assert_awaited_once_with(unittest.mock.ANY, match.recording_id)
@@ -798,6 +801,20 @@ class AccountsTest(unittest.TestCase):
             read_tags.assert_called_once()
         song = next(t for t in self.request("GET", "/api/catalog", 200).json()["tracks"] if t["id"] == 8)
         self.assertEqual((song["genre"], song["release_year"]), ("Rock", 1996))
+
+        # Old matches with a future retry date get a single public catalog backfill.
+        async def add_link(client, track, existing):
+            existing.platform_links = {"apple": AnyHttpUrl("https://music.apple.com/us/song/123")}
+            return existing, False
+
+        with patch.object(collect, "store_metadata", side_effect=add_link) as stores:
+            self.client.portal.call(enrich)
+            self.client.portal.call(discover)
+            self.client.portal.call(enrich)
+            stores.assert_awaited_once()
+        song = next(t for t in self.request("GET", "/api/catalog", 200).json()["tracks"] if t["id"] == 8)
+        self.assertEqual(song["credits_revision"], match.recording_id)
+        self.assertEqual(song["platform_links"]["apple"], "https://music.apple.com/us/song/123")
 
         self.db.execute("update music.channels set status = 'rejected' where id = %s", (self.channel,))
         self.assertIsNone(self.db.execute("select 1 from music.imports where generation = %s", (channel,)).fetchone())
