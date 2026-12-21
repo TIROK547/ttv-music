@@ -3,9 +3,11 @@ const stage = document.querySelector('.stage');
 const rack = document.querySelector('.picks');
 const singles = document.querySelector('.singles');
 const follower = document.querySelector('.following');
+const footerRecord = document.querySelector('.footer-record');
 const statusLine = document.querySelector('.pick-status');
 const managed = document.body.dataset.catalog === 'catalog';
 const picks = [];
+let recordSpacing = 1;
 let selected = -1;
 let rotation = 0;
 let heroPassed = false;
@@ -54,6 +56,20 @@ const papers = [
 ];
 const releases = [];
 function showCollection() {
+  // Keep the three picks in order, leaving up to two other sleeves between stops.
+  recordSpacing = Math.max(1, Math.min(3, Math.round(picks.length / 3)));
+  const recommendations = picks.slice(0, 3);
+  recommendations.forEach((track, i) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = track.title;
+    button.addEventListener('click', () => scrollToRecord(i));
+    singles.append(button);
+  });
+  for (let i = recommendations.length - 1; i > 0; i--) {
+    const slot = i * recordSpacing;
+    [picks[i], picks[slot]] = [picks[slot], picks[i]];
+  }
   picks.forEach((track, i) => {
     const sleeve = document.createElement('div');
     sleeve.className = 'release';
@@ -74,13 +90,6 @@ function showCollection() {
     sleeve.append(disc, jacket);
     scene.append(sleeve);
     releases.push({sleeve, disc});
-    if (i < 3) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.textContent = track.title;
-      button.addEventListener('click', () => scrollToRecord(i));
-      singles.append(button);
-    }
   });
   statusLine.hidden = picks.length > 0;
   statusLine.textContent = picks.length ? '' : 'No playable recommendations yet.';
@@ -107,7 +116,7 @@ function scrollToRecord(i) {
 function selectRecord(i) {
   if (selected === i) return;
   selected = i;
-  const track = picks[i];
+  const track = picks[i * recordSpacing];
   [...singles.children].forEach((button, index) => button.setAttribute('aria-pressed', String(index === i)));
   const link = document.querySelector('.chosen-link');
   link.href = follower.href = track.link;
@@ -116,6 +125,10 @@ function selectRecord(i) {
   follower.setAttribute('aria-label', 'Open ' + track.title + ' in the player');
   follower.style.setProperty('--art', track.art);
   follower.hidden = !heroPassed;
+  footerRecord.href = track.link;
+  footerRecord.style.setProperty('--art', track.art);
+  footerRecord.querySelector('strong').textContent = track.title;
+  footerRecord.querySelector('.record-caption span').textContent = track.artist;
 }
 
 // Layout coordinates are relative to the stage. Each jacket keeps its identity
@@ -151,7 +164,7 @@ function measure() {
   const progress = clamp(-second.top / Math.max(1, second.height - h)) * (singles.childElementCount - 1);
   // Hold each cover at the front for part of its scroll interval.
   const stop = Math.floor(progress);
-  const target = stop + blend((progress - stop - .18) / .64);
+  const target = stop + blend((progress - stop - .12) / .76);
   const activeStage = first.top < h && third.bottom > 0;
   return {w, h, mobile, toRack, toWall, activeStage, target};
 }
@@ -171,11 +184,15 @@ function draw(time) {
   if (motion.matches || !toRack || toWall === 1 || Math.abs(target - rotation) < .001) {
     rotation = target;
   } else {
-    rotation = mix(rotation, target, 1 - Math.exp(-Math.min(elapsed, 50) / 95));
+    // Keep intermediate sleeves visible even on long clicks or slower displays.
+    const delta = (target - rotation) * (1 - Math.exp(-elapsed / 110));
+    const maxStep = .4 / recordSpacing;
+    rotation += Math.max(-maxStep, Math.min(delta, maxStep));
   }
   selectRecord(Math.round(rotation));
   if (!activeStage) return;
   const count = releases.length;
+  const recordPosition = rotation * recordSpacing;
   currentX = mix(currentX,pointerX,.12);
   currentY = mix(currentY,pointerY,.12);
   const idle = motion.matches ? 0 : time/1000;
@@ -188,10 +205,10 @@ function draw(time) {
     const startY = mobile ? (front ? .59 : .34 + sy*.46) : sy;
     const startSize = mobile ? (front ? .39 : ss*1.25)*w : Math.min(ss*w,ss*h*1.8);
     // Spread the front pair apart before their stacking order switches.
-    const phaseAngle = (i - rotation) * Math.PI * 2 / count;
+    const phaseAngle = (i - recordPosition) * Math.PI * 2 / count;
     const angle = phaseAngle + .65 * Math.sin(phaseAngle) * Math.max(0, Math.cos(phaseAngle));
     const depth = (1+Math.cos(angle))/2;
-    const focus = smooth(1 - Math.abs(i - rotation));
+    const focus = smooth(1 - Math.abs(i - recordPosition));
     const ringX = mobile ? .49 : .70;
     const ringY = mobile ? .30 : .50;
     const rackX = (ringX + Math.sin(angle)*(mobile?.33:.19))*w;

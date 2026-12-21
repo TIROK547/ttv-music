@@ -66,17 +66,18 @@ new IntersectionObserver(([entry]) => {
 // Forward mouse input to the non-interactive layer. Ripples.js generates the entire wake.
 if (matchMedia('(any-hover: hover) and (any-pointer: fine) and (prefers-reduced-motion: no-preference)').matches) {
   const {default: Ripples} = await import('./vendor/ripples-js-1.3.1/ripples.min.mjs');
-  const layer = document.querySelector('.water');
+  const hero = document.querySelector('.hero');
+  const layer = hero.querySelector('.water');
   const [water] = Ripples.init(layer, {
     imageUrl: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2" fill="#808080"/></svg>'),
     interactive: 'hover', dropRadius: 10, damping: .83, specular: .22, dpr: .5,
   });
   if (water?.supported) {
-    document.addEventListener('pointermove', event => {
-      if (event.pointerType === 'mouse' && event.target !== layer) {
+    hero.addEventListener('pointermove', event => {
+      if (event.pointerType === 'mouse') {
         layer.dispatchEvent(new PointerEvent('pointermove', {clientX: event.clientX, clientY: event.clientY, pointerType: 'mouse'}));
       }
     }, {passive: true});
-    document.documentElement.addEventListener('pointerleave', () => layer.dispatchEvent(new PointerEvent('pointerleave')));
+    hero.addEventListener('pointerleave', () => layer.dispatchEvent(new PointerEvent('pointerleave')));
   }
 }

@@ -22,7 +22,7 @@
   <link rel="stylesheet" href="/static/landing.css?v={{V}}">
 </head>
 <body id="tour-top" data-catalog="{{CATALOG}}">
-  <header class="mast">
+  <header class="mast glass">
     <a class="brand" href="#tour-top">{{WORDMARK}}</a>
     <nav aria-label="Page sections"><a href="#tour-library">Library</a><a href="#tour-player">The player</a></nav>
     <a class="pill" href="/listen">Open player <span aria-hidden="true">↗</span></a>
@@ -31,6 +31,7 @@
     <div class="record-story">
       <div class="stage" aria-hidden="true"><div class="scene"></div></div>
       <section class="hero chapter">
+        <div class="water" aria-hidden="true"></div>
         <h1><span>Your music,<br>collected.</span><span>Put it in<br><em>(rotation).</em></span></h1>
         <div class="hero-bottom">
           <div class="lead-caption"><span class="caption-artist"></span><strong class="caption-title"></strong></div>
@@ -82,13 +83,25 @@
       </div>
     </section>
   </main>
-  <a class="following" href="/listen#explore" hidden><span class="pressing" aria-hidden="true"><i></i></span><span class="following-text"></span><span aria-hidden="true">↗</span></a>
+  <a class="following glass" href="/listen#explore" hidden><span class="pressing" aria-hidden="true"><i></i></span><span class="following-text"></span><span aria-hidden="true">↗</span></a>
   <footer id="tour-start">
     <a class="brand" href="#tour-top">{{WORDMARK}}</a>
-    <a href="/privacy">Privacy policy</a>
-    <a href="#tour-top">Back to top ↑</a>
+    <nav aria-label="Player shortcuts">
+      <a href="/listen#library">Library</a>
+      <a href="/listen#explore">For You</a>
+      <a href="/listen#explore/~channels">Discover</a>
+      <a href="/listen#explore/~playlists">Playlists</a>
+    </nav>
+    <a class="footer-record" href="/listen">
+      <span class="sleeve" aria-hidden="true"><i class="vinyl-disc"></i><i class="jacket-print"></i></span>
+      <span class="record-caption"><strong>Open player</strong><span></span></span>
+      <span aria-hidden="true">↗</span>
+    </a>
+    <div class="footer-links">
+      <a href="/privacy">Privacy policy</a>
+      <a href="#tour-top">Back to top ↑</a>
+    </div>
   </footer>
-  <div class="water" aria-hidden="true"></div>
   <script defer src="/static/feed.js?v={{V}}"></script>
   <script defer src="/static/landing-records.js?v={{V}}"></script>
   <script type="module" src="/static/landing.js?v={{V}}"></script>
