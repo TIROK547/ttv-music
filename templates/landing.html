@@ -51,7 +51,7 @@
     <section class="showcase" id="tour-player">
       <h2>Inside the player.</h2>
       <div class="show-grid">
-        <div class="screen"><img id="preview" src="/static/landing/library.webp" alt="Searching the TTV Music library during playback" loading="lazy"></div>
+        <div class="screen"><img id="preview" src="/static/landing/library.webp" alt="Searching the TTV Music library during playback" loading="lazy" decoding="async"></div>
         <div class="choices" aria-label="Player previews">
           <button type="button" aria-pressed="true" data-image="library" data-alt="Searching the TTV Music library during playback">Library <span>↗</span></button>
           <button type="button" aria-pressed="false" data-image="lyrics" data-alt="The full-screen player showing synced Persian lyrics">Synced lyrics <span>↗</span></button>
@@ -63,8 +63,8 @@
   </main>
   <a class="following" href="/listen#explore" hidden><span class="pressing" aria-hidden="true"><i></i></span><span class="following-text"></span><span aria-hidden="true">↗</span></a>
   <footer id="tour-start"><a class="brand" href="#tour-top">{{SITE_NAME}}</a><a href="/privacy">Privacy policy</a><a href="#tour-top">Back to top ↑</a><strong aria-hidden="true">{{SITE_NAME}}</strong></footer>
-  <script src="/static/feed.js?v={{V}}"></script>
-  <script src="/static/landing-records.js?v={{V}}"></script>
+  <script defer src="/static/feed.js?v={{V}}"></script>
+  <script defer src="/static/landing-records.js?v={{V}}"></script>
   <script>
     const preview = document.querySelector('#preview');
     const choices = document.querySelectorAll('.choices button');

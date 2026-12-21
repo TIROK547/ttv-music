@@ -8,7 +8,8 @@ Browser sessions and offline libraries are separate on each hostname.
 
 The Cloudflare Worker in this directory is designed for the proxied
 `music.tirok.ir/*` route. It forwards API and admin requests directly to
-`API_ORIGIN` and serves the frontend from `FRONTEND_ORIGIN`. It caches public
+`API_ORIGIN` and serves the frontend from `FRONTEND_ORIGIN`
+(`https://ttv-music.netlify.app`). It caches public
 static assets only. Never apply a blanket cache rule to the API, authorization
 headers, redirects or session cookies. The previous DNS record is a DNS-only
 CNAME from `music` to `32a79e8997de9884.vercel-dns-017.com`.
@@ -23,6 +24,7 @@ and needs no database, Telegram or S3 credentials.
 ```sh
 python -m scripts.build_frontend
 npx netlify-cli deploy --prod --dir dist --no-build
+curl --fail --silent --show-error --output /dev/null https://ttv-music.netlify.app/listen
 node --test tests/edge.test.mjs
 npx wrangler deploy --config deploy/wrangler.toml
 ```
@@ -36,6 +38,25 @@ Send it as `If-None-Match` on the next poll. When it changes, the client can
 also send its comma-separated `X-Catalog-Parts` hashes and merge only the
 channels the server explicitly identifies as unchanged. A missing channel must
 be discarded. Never merge across account changes.
+
+## Playback devices
+
+The player opens a same-origin WebSocket at `/api/devices` after sign-in.
+Use the Cloudflare route to Railway, or serve the app directly with Uvicorn.
+For other entry points the reverse proxy must support WebSocket upgrades.
+Keep the public origin in `SITE_URL` or `ALTERNATE_SITE_URL`.
+
+A single API process runs playback rooms in memory. Before using multiple
+workers or replicas, set the same private `REDIS_URL` on all of them. Use a
+dedicated Redis database per environment. Redis holds short-lived room
+membership and routes commands to the workers serving the listener. It
+expires rooms after 120 seconds without an update. Audio streams go directly
+to the selected player. No database migration is needed.
+
+To verify, open the player in two browsers with the same account. Start a
+track in the first, open Playback devices in the second and select This device.
+Check that the first player stops, displays progress and can pause the second.
+Browsers that restrict autoplay may need a tap on Play at the destination.
 
 ## Storage and collection
 

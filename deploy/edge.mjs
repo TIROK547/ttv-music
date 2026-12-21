@@ -10,6 +10,9 @@ export default {
     const upstream = new Request(target, request);
     upstream.headers.delete("Host");
     if (dynamic) {
+      if (url.pathname === "/api/devices" && request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
+        return fetch(upstream, { redirect: "manual" });
+      }
       const response = await fetch(upstream, { redirect: "manual", cache: "no-store" });
       const reply = new Response(response.body, response);
       reply.headers.set("Cache-Control", "private, no-store");
@@ -29,8 +32,12 @@ export default {
         return reply;
       }
     }
-    const response = await fetch(upstream, {redirect: "manual"});
+    const serviceWorker = url.pathname === "/sw.js";
+    const options = {redirect: "manual"};
+    if (serviceWorker) options.cache = "no-store";
+    const response = await fetch(upstream, options);
     const reply = new Response(response.body, response);
+    if (serviceWorker) reply.headers.set("Cache-Control", "no-store");
     const location = reply.headers.get("Location");
     if (location) {
       const next = new URL(location, target);

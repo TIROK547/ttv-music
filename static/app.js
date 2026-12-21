@@ -55,6 +55,7 @@ const resolveTheme = (n) => n === "system" ? (systemDark.matches ? "dark" : "lig
 
 /* ---------- icons ---------- */
 const IC = {
+  devices: ["M12 16H3V4h16v3M5 20h6m4-10h7v11h-7zM18 18h1"],
   note: ["M9 18V5l12-2v13M9 18a3 2 0 1 1-6 0 3 2 0 1 1 6 0m12-2a3 2 0 1 1-6 0 3 2 0 1 1 6 0"],
   home: ["m3 10 9-7 9 7v10H3zM9 20v-6h6v6"],
   spark: ["m12 2 2.5 7.5 7.5 2.5-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5z"],
@@ -141,6 +142,9 @@ const channelInfo = new Map(CFG.channels.map((channel) => [channel.id, channel])
 const playlistFilters = new Map();
 let playlists = new Map();
 let account = null, playlistChannel = null, playlistTracks = null;
+let deviceSync, remoteState = null;
+const playbackPosition = () => remoteState ? deviceSync.position() : au.currentTime;
+const playbackDuration = () => remoteState?.duration || au.duration;
 let guestFollows = LS.get("follows", null);
 let follows = new Map();
 let followRevision = 0;
@@ -186,7 +190,8 @@ let T = [],
   hist = [],
   muted = false,
   E = 0;
-const byId = (id) => T.find((t) => t.id === id);
+const trackIndex = new Map();
+const byId = (id) => trackIndex.get(id);
 const playable = (id) => {
   const track = id == null ? null : byId(id);
   return track && !isBlacklisted(track) ? track : null;
@@ -383,7 +388,7 @@ function cancelTrackWait() {
 
 $("#cancel-track-wait").onclick = cancelTrackWait;
 
-async function waitForTrack(track, fromHist) {
+async function waitForTrack(track, fromHist, resume) {
   cancelTrackWait();
   const waiting = new AbortController();
   waitingForTrack = { id: track.id, controller: waiting };
@@ -403,7 +408,7 @@ async function waitForTrack(track, fromHist) {
       if (waiting.signal.aborted || !byId(track.id)) return;
       if (ready) {
         byId(track.id).ready = true;
-        play(track.id, fromHist, true);
+        play(track.id, fromHist, resume);
         void load(true);
         return;
       }
@@ -418,12 +423,13 @@ async function waitForTrack(track, fromHist) {
   }
 }
 
-function play(id, fromHist, imported = false) {
+function play(id, fromHist, resume = null) {
   const track = playable(id);
   if (!track) return;
+  if (deviceSync?.select(id)) return;
   if (track.ready === false) {
     unlock();
-    void waitForTrack(track, fromHist);
+    void waitForTrack(track, fromHist, resume);
     return;
   }
   cancelTrackWait();
@@ -444,8 +450,23 @@ function play(id, fromHist, imported = false) {
   }
   pre = null;
   selectPlayingTrack(track, fromHist);
-  au.play().catch((error) => {
-    if (imported && error.name === "NotAllowedError" && cur === id) toast("Track is ready. Press Play to listen.", 4000);
+  if (resume && !resume.playing) {
+    au.preload = "metadata";
+    au.load();
+    au.currentTime = resume.position;
+    deviceSync.publish();
+    return;
+  }
+  if (resume) au.currentTime = resume.position;
+  startPlayback();
+}
+
+function startPlayback() {
+  const audio = au;
+  audio.play().catch((error) => {
+    if (error.name === "NotAllowedError" && audio === au && !deviceSync.remote()) {
+      deviceSync.blocked();
+    }
   });
 }
 
@@ -566,7 +587,8 @@ function deck(t) {
 }
 
 function renderNext() {
-  const next = queuedNext || (cur !== null && !S.rep) ? byId(pickNext()) : null;
+  const next = remoteState ? playable(remoteState.next) :
+    queuedNext || (cur !== null && !S.rep) ? byId(pickNext()) : null;
   $("#up-next").hidden = !next || (next.id === cur && queuedNext !== next.id);
   $("#nxt").innerHTML = !$("#up-next").hidden
     ? `<div class="next-track">${thumbnail(next)}<div>
@@ -583,6 +605,7 @@ function nextId(d) {
   return queue[(i + d + queue.length) % queue.length].id;
 }
 function step(d) {
+  if (deviceSync?.control(d > 0 ? "next" : "previous")) return;
   if (d > 0) return play(pickNext());
   const queue = queueTracks();
   if (!queue.length) return;
@@ -617,6 +640,7 @@ function pickNext() {
   return nextPick;
 }
 async function preload() {
+  if (deviceSync?.remote()) return;
   if (fade || (S.rep && !queuedNext) || (navigator.onLine && navigator.connection?.saveData)) return;
   const id = pickNext();
   if (!id || id === cur || byId(id)?.ready === false || pre?.id === id) return;
@@ -656,6 +680,7 @@ function useLibraryQueue() {
   discardQueuedTracks((track) => !usingSavedList && !follows.get(track.channel));
 }
 function toggle() {
+  if (deviceSync?.control(remoteState?.playing ? "pause" : "play")) return;
   if (!au.src || au.error) {
     if (playable(cur)) play(cur);
     else if (playable(queuedNext)) play(queuedNext);
@@ -665,17 +690,17 @@ function toggle() {
   if (au.paused) {
     initAudio();
     if (ctx) ctx.resume();
-    au.play().catch(() => {});
+    startPlayback();
   } else au.pause();
 }
 
 /* ---------- list ---------- */
 function thumbnail(t, playable = false) {
-  const image = t.cover ? `<img loading="lazy" src="${coverUrl(t)}" alt="">` : "";
+  const image = t.cover ? `<img loading="lazy" decoding="async" src="${coverUrl(t)}" alt="">` : "";
   return `<span class="th" aria-hidden="true">${ic("note")}${image}${playable ? `<span class="tile-play">${ic("play")}</span>` : ""}</span>`;
 }
 
-const isActiveTrack = (id) => cur === id && !!au.getAttribute("src") && !au.error;
+const isActiveTrack = (id) => cur === id && (remoteState?.track === id || (!!au.getAttribute("src") && !au.error));
 const trackActionLabel = (t) => (
   isActiveTrack(t.id) ? "Open player for " : t.ready === false ? "Prepare and play " : "Play "
 ) + t.title;
@@ -701,14 +726,68 @@ function filterTracks(tracks, { query = "", favOnly = false, sort = "new" } = {}
   ).sort(sorting[sort] || sorting.new);
 }
 
+const skeletonArt = '<span class="th skeleton-fill"></span>';
+const skeletonCopy = '<span class="skeleton-copy"><i class="skeleton-fill"></i><i class="skeleton-fill"></i></span>';
+function trackSkeletons(count) {
+  return `<li class="track-skeleton" aria-hidden="true">${skeletonArt}${skeletonCopy}<i class="skeleton-time skeleton-fill"></i></li>`.repeat(count);
+}
+
+const trackBatchSize = 48;
+const trackBatchObserver = typeof IntersectionObserver === "function" ? new IntersectionObserver((entries) => {
+  for (const { target, isIntersecting } of entries) {
+    if (isIntersecting && !target.hidden && document.activeElement !== target) target.onclick?.();
+  }
+}, { rootMargin: "160px 0px" }) : null;
+
+function showTrackBatches(list, more, tracks, visible = trackBatchSize, withSource = true) {
+  list.innerHTML = tracks.slice(0, visible).map((track) => trackRow(track, withSource)).join("");
+  function updateMore() {
+    more.hidden = visible >= tracks.length;
+    trackBatchObserver?.unobserve(more);
+    if (!more.hidden) trackBatchObserver?.observe(more);
+  }
+  more.onclick = (event) => {
+    const batch = tracks.slice(visible, visible + trackBatchSize);
+    const previous = list.lastElementChild;
+    list.insertAdjacentHTML("beforeend", batch.map((track) => trackRow(track, withSource)).join(""));
+    visible += batch.length;
+    updateMore();
+    if (event) previous?.nextElementSibling?.querySelector(".track-play")?.focus();
+  };
+  updateMore();
+}
+
+function catalogPending() {
+  return lastTrackList === undefined && !loadError;
+}
+
+let libraryRowsDirty = true;
+let resetLibraryRows = false;
+function renderLibraryRows() {
+  if (!libraryRowsDirty) return;
+  const list = $("#list");
+  const more = $("#library-tracks-more");
+  if ($("#page-library").hidden) {
+    if (!V.length && list.childElementCount) showTrackBatches(list, more, V);
+    return;
+  }
+  const pending = catalogPending();
+  const visible = resetLibraryRows ? trackBatchSize : Math.max(trackBatchSize, list.children.length);
+  $("#library-track-panel").hidden = !pending && !V.length;
+  list.setAttribute("aria-busy", String(pending));
+  showTrackBatches(list, more, V, visible);
+  if (pending) list.innerHTML = trackSkeletons(6);
+  libraryRowsDirty = resetLibraryRows = false;
+}
+
 function render() {
   channelQueue = null;
   const enabled = new Set(activeChannels());
   const available = T.filter((t) => (usingSavedList || enabled.has(t.channel)) && !isBlacklisted(t));
   V = filterTracks(available, { query: $("#q").value, favOnly: S.favOnly, sort: S.sort });
   nextPick = null;
-  $("#library-track-panel").hidden = !V.length;
-  $("#list").innerHTML = V.map((track) => trackRow(track)).join("");
+  libraryRowsDirty = true;
+  renderLibraryRows();
   const unavailable = [...enabled].filter((id) => missingChannels.includes(id));
   const hasFollows = !$("#library-channels").hidden;
   $("#st").textContent = [
@@ -719,6 +798,7 @@ function render() {
         hasFollows ? "Select channels to add tracks to your library." : "Follow a channel to add tracks to your library."),
     unavailable.length ? `Unavailable: ${unavailable.map((id) => "@" + id).join(", ")}` : "",
   ].filter(Boolean).join(" ");
+  $("#st").classList.toggle("loading-status", catalogPending());
   $("#stats").textContent = usingSavedList ? `Offline · ${available.length} saved ${available.length === 1 ? "track" : "tracks"}` : lastTrackList === undefined
     ? (loadError ? "Library unavailable" : "Loading library…")
     : `${available.length} ${available.length === 1 ? "track" : "tracks"} · ${enabled.size} ${enabled.size === 1 ? "channel" : "channels"}`;
@@ -731,17 +811,21 @@ function render() {
 document.addEventListener("error", (e) => {
   if (e.target instanceof HTMLImageElement && e.target.matches(".th img")) e.target.hidden = true;
 }, true);
-$("#q").oninput = render;
+function renderLibraryFilter() {
+  resetLibraryRows = true;
+  render();
+}
+$("#q").oninput = renderLibraryFilter;
 $("#sort").value = S.sort;
 $("#sort").onchange = (e) => {
   S.sort = e.target.value;
   LS.set("sort", S.sort);
-  render();
+  renderLibraryFilter();
 };
 $("#favf").onclick = (e) => {
   S.favOnly = !S.favOnly;
   e.currentTarget.setAttribute("aria-pressed", S.favOnly);
-  render();
+  renderLibraryFilter();
 };
 
 const likeContent = (track, liked) => ic("heart", liked) + (CFG.accounts
@@ -815,17 +899,21 @@ function setToggle(id, key) {
   LS.set(key, S[key]);
 }
 $("#shuf").onclick = () => {
+  if (deviceSync?.control("shuffle")) return;
   S.shuf = !S.shuf;
   nextPick = null;
   setToggle("#shuf", "shuf");
   toast("Shuffle " + (S.shuf ? "on" : "off"));
   renderNext();
+  deviceSync.publish();
 };
 $("#rep").onclick = () => {
+  if (deviceSync?.control("repeat")) return;
   S.rep = !S.rep;
   setToggle("#rep", "rep");
   toast("Repeat " + (S.rep ? "on" : "off"));
   renderNext();
+  deviceSync.publish();
 };
 $("#fav").onclick = () => {
   if (cur !== null) toggleFav(cur);
@@ -845,22 +933,30 @@ $("#vizb").onclick = () => {
   selectVisualizer((S.viz + 1) % TH[S.theme].viz.length, true);
   toast("Visualizer: " + visualizerSelect.selectedOptions[0].text);
 };
+function showVolume(volume, silent) {
+  setRange($("#vol"), volume);
+  $("#mute").innerHTML = ic(volume === 0 || silent ? "mute" : "vol");
+}
 function setVol(v) {
   S.vol = Math.max(0, Math.min(1, v));
   A.forEach((a) => (a.volume = S.vol));
-  setRange($("#vol"), S.vol);
+  showVolume(S.vol, muted);
   LS.set("vol", S.vol);
-  $("#mute").innerHTML = ic(S.vol === 0 || muted ? "mute" : "vol");
+  deviceSync?.publish();
 }
-$("#vol").oninput = (e) => {
+function changeVolume(value) {
+  if (deviceSync?.adjust("volume", value)) return;
   muted = false;
   A.forEach((a) => (a.muted = false));
-  setVol(+e.target.value);
-};
+  setVol(value);
+}
+$("#vol").oninput = (e) => changeVolume(+e.target.value);
 $("#mute").onclick = () => {
+  if (deviceSync?.control("mute")) return;
   muted = !muted;
   A.forEach((a) => (a.muted = muted));
-  $("#mute").innerHTML = ic(muted ? "mute" : "vol");
+  showVolume(S.vol, muted);
+  deviceSync.publish();
 };
 function setRange(input, value) {
   input.value = value;
@@ -871,21 +967,22 @@ $("#seek").addEventListener("pointerdown", () => (drag = true));
 for (const event of ["pointerup", "pointercancel"]) {
   window.addEventListener(event, () => (drag = false));
 }
-$("#seek").oninput = (e) => {
-  const v = e.target.value;
-  setRange(e.target, v);
-  if (Number.isFinite(au.duration) && au.duration > 0) {
-    au.currentTime = (au.duration * v) / 1000;
-    $("#cu").textContent = fmt(au.currentTime);
-  }
-};
+function seekTo(seconds) {
+  const duration = playbackDuration();
+  if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(seconds)) return;
+  const position = Math.min(duration, Math.max(0, seconds));
+  setRange($("#seek"), position / duration * 1000);
+  $("#cu").textContent = fmt(position);
+  if (!deviceSync?.adjust("seek", position / duration)) au.currentTime = position;
+}
+$("#seek").oninput = (e) => seekTo(playbackDuration() * e.target.value / 1000);
 
 let lastPos = 0;
 A.forEach((a) => {
   const g =
     (f) =>
     (...x) => {
-      if (a === au) f(...x);
+      if (a === au && !deviceSync?.remote()) f(...x);
     }; // only the active element drives the UI
   a.onplay = g(() => {
     document.body.classList.add("playing");
@@ -981,15 +1078,13 @@ if ("mediaSession" in navigator) {
         m.setActionHandler(a, f);
       } catch {}
     };
-  h("play", () => au.play());
-  h("pause", () => au.pause());
+  h("play", () => { if (!deviceSync?.control("play") && au.paused) toggle(); });
+  h("pause", () => { if (!deviceSync?.control("pause")) au.pause(); });
   h("previoustrack", () => step(-1));
   h("nexttrack", () => step(1));
-  h("seekto", (d) => {
-    au.currentTime = d.seekTime;
-  });
-  h("seekbackward", () => (au.currentTime -= 10));
-  h("seekforward", () => (au.currentTime += 10));
+  h("seekto", (d) => seekTo(d.seekTime));
+  h("seekbackward", () => seekTo(playbackPosition() - 10));
+  h("seekforward", () => seekTo(playbackPosition() + 10));
 }
 
 /* ---------- playback settings ---------- */
@@ -1027,7 +1122,7 @@ function refreshSleepTimer() {
     return false;
   }
   finishFade();
-  au.pause();
+  if (!deviceSync?.control("pause")) au.pause();
   clearSleepTimer("Playback paused by the sleep timer.");
   return true;
 }
@@ -1069,6 +1164,7 @@ const lyricsToggle = $("#lyrics-toggle");
 const focusToggle = $("#focus-toggle");
 const lyricsPanel = $("#lyrics-panel");
 const lyricsStatus = $("#lyrics-status");
+const lyricsLoading = $("#lyrics-loading");
 const lyricsList = $("#lyrics-lines");
 const lyricsText = $("#lyrics-text");
 let allLyrics = false, lyricsKey = null, lyricsRequest = null, lyricCues = [], activeLyric = -2;
@@ -1188,7 +1284,7 @@ function updateLyricLine(time) {
   const typewriter = transition === "typewriter";
   const limit = typewriter ? Math.min(words * .1, .7) : words * .9;
   // Only line timestamps are available, so spread words across the cue and cap long gaps.
-  const interval = (lyricCues[activeLyric + 1]?.time ?? au.duration) - cue.time;
+  const interval = (lyricCues[activeLyric + 1]?.time ?? playbackDuration()) - cue.time;
   const duration = interval > 0 ? Math.min(interval, limit) : limit;
   const steps = (time - cue.time) * words / duration;
   const progress = String(Math.min(words, typewriter ? Math.floor(steps) + 1 : steps));
@@ -1217,7 +1313,7 @@ async function refreshLyrics() {
   fullPlayer.classList.toggle("show-lyrics", visible);
   lyricsPanel.hidden = !visible;
   const duration = currentTrack?.duration > 0 ? 0 :
-    (au.readyState >= HTMLMediaElement.HAVE_METADATA && Number.isFinite(au.duration) ? au.duration.toFixed(2) : 0);
+    (Number.isFinite(playbackDuration()) ? playbackDuration().toFixed(2) : 0);
   const credits = currentTrack?.credits_revision ? "&v=" + encodeURIComponent(currentTrack.credits_revision) : "";
   const key = visible ? mediaUrl("lyrics", currentTrack.id) + credits + (duration ? `&duration=${duration}` : "") : null;
   if (key === lyricsKey) return;
@@ -1229,6 +1325,8 @@ async function refreshLyrics() {
   lyricsList.classList.remove("all-lyrics");
   lyricsList.replaceChildren();
   lyricsList.hidden = lyricsText.hidden = true;
+  lyricsLoading.hidden = !visible;
+  lyricsStatus.classList.toggle("loading-status", visible);
   if (!visible) return;
   lyricsList.scrollTop = lyricsText.scrollTop = 0;
   lyricsStatus.textContent = "Finding lyrics…";
@@ -1254,7 +1352,7 @@ async function refreshLyrics() {
       });
       lyricsStatus.textContent = "";
       lyricsList.hidden = false;
-      updateLyricLine(au.currentTime);
+      updateLyricLine(playbackPosition());
     } else if (result.status === "plain") {
       lyricsStatus.textContent = "Lyrics · no timing available";
       lyricsText.textContent = result.text;
@@ -1264,6 +1362,11 @@ async function refreshLyrics() {
     }
   } catch {
     if (!controller.signal.aborted) lyricsStatus.textContent = "Could not load lyrics. Toggle Lyrics to retry.";
+  } finally {
+    if (lyricsRequest === controller && !controller.signal.aborted) {
+      lyricsLoading.hidden = true;
+      lyricsStatus.classList.remove("loading-status");
+    }
   }
 }
 
@@ -1461,15 +1564,15 @@ addEventListener("keydown", (e) => {
   } else if (k === "n") step(1);
   else if (k === "p") step(-1);
   else if (e.key === "ArrowRight" && !e.target.matches("input")) {
-    au.currentTime += 10;
+    seekTo(playbackPosition() + 10);
   } else if (e.key === "ArrowLeft" && !e.target.matches("input")) {
-    au.currentTime -= 10;
+    seekTo(playbackPosition() - 10);
   } else if (e.key === "ArrowUp" && !e.target.matches("input")) {
     e.preventDefault();
-    setVol(S.vol + 0.05);
+    changeVolume((remoteState?.volume ?? S.vol) + 0.05);
   } else if (e.key === "ArrowDown" && !e.target.matches("input")) {
     e.preventDefault();
-    setVol(S.vol - 0.05);
+    changeVolume((remoteState?.volume ?? S.vol) - 0.05);
   } else if (k === "m") $("#mute").click();
   else if (k === "s") $("#shuf").click();
   else if (k === "r") $("#rep").click();
@@ -1802,7 +1905,7 @@ function frame(t) {
   requestAnimationFrame(frame);
   if (document.hidden) return;
   if (!lyricsList.hidden && !allLyrics && wordLyricTransitions.has(lyricsList.dataset.transition)) {
-    updateLyricLine(au.currentTime);
+    updateLyricLine(playbackPosition());
   }
   const theme = TH[S.theme];
   const mode = theme.viz[S.viz];
@@ -1994,6 +2097,11 @@ async function load(poll = false, force = false) {
   loading = true;
   const version = ++loadVersion;
   const followVersion = followRevision;
+  if (!poll && loadError && lastTrackList === undefined) {
+    loadError = "";
+    render();
+    renderExplore();
+  }
   try {
     const url = CFG.accounts ? "/api/catalog" : "/api/tracks";
     let response;
@@ -2041,7 +2149,8 @@ async function load(poll = false, force = false) {
       if (!Array.isArray(items)) throw new Error("Could not load tracks.");
       if (!fromCache && CFG.accounts && payload.listener !== (account?.id ?? null)) {
         await refreshAccount();
-        if (version !== loadVersion || payload.listener !== (account?.id ?? null)) return;
+        if (version !== loadVersion) return;
+        if (payload.listener !== (account?.id ?? null)) throw new Error("The listener changed. Try loading tracks again.");
       }
       if (CFG.accounts && !fromCache) {
         if (payload.unchanged?.length) {
@@ -2089,6 +2198,8 @@ async function load(poll = false, force = false) {
         LS.set("favs", [...favs]);
       }
       T = items.map((t) => ({ ...t, id: trackKey(t), artistKey: artistKey(t.artist) }));
+      trackIndex.clear();
+      for (const track of T) trackIndex.set(track.id, track);
       playlists = publicPlaylists(T, channelInfo, CFG.accounts);
       lastTrackList = data;
       missingChannels = missing;
@@ -2117,6 +2228,7 @@ async function load(poll = false, force = false) {
       render();
       renderExplore();
       renderSharedTrack();
+      deviceSync.catalogReady();
       if (cur === null) {
         const last = account ? null : LS.get("last", null);
         const key = typeof last === "number" ? legacyChannel + ":" + last : last;
@@ -2214,9 +2326,11 @@ trackMenu.onclick = (event) => {
   if (event.target === trackMenu || event.target.closest("a")) trackMenu.close();
 };
 $("#queue-next").onclick = () => {
+  if (deviceSync.queue(menuTrack.id)) return trackMenu.close();
   queuedNext = queuedNext === menuTrack.id ? null : menuTrack.id;
   trackMenu.close();
   renderNext();
+  deviceSync.publish();
   if (cur !== null) preload();
   toast(queuedNext ? "Playing next: " + menuTrack.title : "Removed from next");
 };
@@ -2430,6 +2544,7 @@ function clearPlayer() {
   if ("mediaSession" in navigator) navigator.mediaSession.metadata = null;
   refreshLyrics();
   favUI();
+  deviceSync?.publish();
 }
 
 function switchListening(listener) {
@@ -2683,6 +2798,7 @@ function showPage(focus = false) {
   for (const section of $$("main > [id^=page-]")) {
     section.hidden = section.id !== "page-" + page;
   }
+  if (page === "library") renderLibraryRows();
   const returnY = channelOrigin?.route === route ? channelOrigin.y : 0;
   if (channelOrigin?.detail !== route) channelOrigin = undefined;
   if (page === "explore") {

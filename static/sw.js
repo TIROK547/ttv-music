@@ -13,6 +13,7 @@ self.addEventListener("install", (event) => {
       "/listen", "/manifest.webmanifest",
       "/static/forms.js?v=" + VERSION, "/static/feed.js?v=" + VERSION, "/static/app.js?v=" + VERSION, "/static/community.js?v=" + VERSION, "/static/style.css?v=" + VERSION,
       "/static/listener.css?v=" + VERSION,
+      "/static/devices.js?v=" + VERSION,
       "/static/fonts/playfair-display-latin-wght-normal.woff2",
       "/static/fonts/playfair-display-latin-wght-italic.woff2",
       "/static/fonts/dm-sans-latin-wght-normal.woff2",

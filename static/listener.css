@@ -158,6 +158,33 @@ body:not(.playing) #player-effects { opacity: .055; }
 #deck .ib:not(.big):not([aria-pressed="true"]) { color: var(--tx); }
 #deck .ib[aria-pressed="true"] { background: transparent; color: var(--a); }
 #deck .ib:disabled { opacity: .45; }
+#deck #devices-button.remote, #deck #output-label { color: var(--a); }
+#deck #output-label { display: block; font-size: .75rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#deck #output-label:empty { display: none; }
+#devices-dialog { width: min(420px, 94vw); }
+#devices-status, .device-option small { color: var(--dim); font-size: .9rem; }
+#devices-status { margin-block: 12px 18px; }
+#devices-list { display: grid; gap: 8px; }
+.device-option {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 68px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--tx);
+  text-align: start;
+}
+.device-option span { flex: 1; display: grid; gap: 3px; overflow-wrap: anywhere; }
+.device-option svg { flex: none; width: 22px; height: 22px; }
+.device-option[aria-pressed="true"] { background: var(--selected); color: var(--a); opacity: 1; }
+.device-option:enabled:hover { border-color: var(--a); }
+@media (min-width: 701px) and (max-width: 1100px) {
+  .shell + #deck:has(#devices-button:not([hidden])) .ex { flex-wrap: wrap; }
+  .shell + #deck:has(#devices-button:not([hidden])) .vol { width: 100%; justify-content: end; }
+}
 
 @media (max-width: 700px) {
   :root { --edge: clamp(14px, 4.6vw, 24px); }
@@ -556,6 +583,8 @@ body:not(.playing) #player-effects { opacity: .055; }
   #full-player #deck .vol { grid-area: 3 / 1 / 4 / -1; margin-right: 121px; max-width: none; }
   #full-player #fav { grid-area: 3 / 4; justify-self: end; margin-inline-end: 10px; }
   #full-player #vizb { grid-area: 3 / 5; }
+  #full-player #devices-button { grid-area: 3 / 4; justify-self: end; margin-inline-end: 54px; }
+  #full-player #deck:has(#devices-button:not([hidden])) .vol { margin-right: 150px; }
   #full-player #deck .ib:not(.big) { font-size: 1.2rem; }
   #full-player #deck :is(#prev, #next) { font-size: 1.45rem; }
 }
@@ -640,4 +669,65 @@ body:not(.playing) #player-effects { opacity: .055; }
 @media (max-width: 700px) {
   .mix-list .th, .mix-list a > svg { width: 60px; height: 60px; }
   .mix-list { gap: 6px; }
+}
+
+/* Preserve the layout while catalog and lyric requests are pending. */
+.loading-status {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: 0 !important;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.skeleton-fill {
+  display: block;
+  border: 0;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--line) 75%, var(--tx));
+  opacity: .5;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .skeleton-fill { animation: skeleton-pulse 1.6s ease-in-out infinite alternate; }
+}
+@keyframes skeleton-pulse { to { opacity: .82; } }
+.skeleton-copy {
+  display: grid;
+  flex: 1;
+  gap: 7px;
+}
+.skeleton-copy i {
+  inline-size: min(74%, 230px);
+  block-size: 11px;
+}
+.skeleton-copy i + i {
+  inline-size: min(48%, 135px);
+  block-size: 8px;
+}
+.track-skeleton-list { list-style: none; margin: 0; padding: 0; }
+.track-skeleton {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-block-size: 59px;
+  padding-inline: 8px 18px;
+  border-block-start: 1px solid var(--line);
+}
+.track-skeleton > .th { flex: none; inline-size: 40px; block-size: 40px; }
+.skeleton-time { flex: none; inline-size: 26px; block-size: 8px; }
+.mix-list .track-skeleton { border: 0; padding-inline: 0; }
+.mix-list .track-skeleton > .th { inline-size: 76px; block-size: 76px; }
+.channel-skeleton-list .track-skeleton > .th { inline-size: 44px; block-size: 44px; border-radius: 50%; }
+:is(.mix-list, .channel-skeleton-list) .skeleton-time { display: none; }
+[data-theme="spotify"] #list > .track-skeleton { display: flex; flex-wrap: wrap; gap: 8px; }
+[data-theme="spotify"] #list > .track-skeleton > .th { inline-size: 100%; block-size: auto; aspect-ratio: 1; }
+#lyrics-loading { display: grid; align-self: stretch; justify-items: center; gap: 12px; padding-block: 10px; }
+#lyrics-loading i { inline-size: min(56%, 270px); block-size: 14px; }
+#lyrics-loading i:nth-child(2) { inline-size: min(76%, 390px); }
+@media (max-width: 700px), (pointer: coarse) and (max-height: 550px) {
+  .track-skeleton { min-block-size: 84px; padding-inline: 0 15px; }
+  .track-skeleton > .th { inline-size: clamp(40px, 12vw, 52px); block-size: auto; aspect-ratio: 1; }
+  .mix-list .track-skeleton > .th { inline-size: 60px; block-size: 60px; }
 }

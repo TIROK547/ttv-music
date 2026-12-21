@@ -36,6 +36,7 @@ async def build():
     (output / "_headers").write_text(
         "/static/*\n  Cache-Control: public, max-age=3600\n"
         "/sw.js\n  Cache-Control: no-cache\n"
+        "/manifest.webmanifest\n  Content-Type: application/manifest+json\n"
         "/*\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: same-origin\n"
     )
 

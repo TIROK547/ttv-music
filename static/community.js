@@ -36,9 +36,11 @@ function applyAccount(data, followVersion, blacklistVersion, notificationVersion
   const changed = data.user?.id !== (account?.id ?? offlineListener ?? undefined);
   if (reconnecting) switchListening(data.user);
   if (changed) {
+    deviceSync.disconnect();
     clearPlayer();
     if (account || usingSavedList) navigator.serviceWorker?.controller?.postMessage({ type: "clear-cache" });
     T = [];
+    trackIndex.clear();
     playlists.clear();
     lastTrackList = undefined;
     loadError = "";
@@ -54,6 +56,7 @@ function applyAccount(data, followVersion, blacklistVersion, notificationVersion
   }
   offlineListener = null;
   account = data.user;
+  deviceSync.connect();
   accountLoaded = true;
   ownedChannels = data.channels || [];
   ownedFollowerCount = data.total_followers || 0;
@@ -175,7 +178,7 @@ let feedLimit = 12, feedOrder = [], feedFollows;
 function avatar(item, size = "") {
   const photo = item.avatar ? `${mediaBase}/avatar?channel=${encodeURIComponent(item.id)}&v=${item.avatar}` : "";
   const initial = ([...channelTitle(item).replace(/^@/, "")][0] || "?").toUpperCase();
-  return `<span class="avatar ${size}" aria-hidden="true"><b>${esc(initial)}</b>${photo ? `<img loading="lazy" src="${photo}" alt="" onerror="this.remove()">` : ""}</span>`;
+  return `<span class="avatar ${size}" aria-hidden="true"><b>${esc(initial)}</b>${photo ? `<img loading="lazy" decoding="async" src="${photo}" alt="" onerror="this.remove()">` : ""}</span>`;
 }
 
 let weeklyPlays, weeklyChecked = 0;
@@ -203,9 +206,17 @@ function homeTracks(items, empty, shelf = false) {
 function renderHome() {
   if ($("#page-home").hidden) return;
   const loaded = lastTrackList !== undefined;
+  const pending = catalogPending();
   setStatus("#home-status", loadError || (loaded ? "" : "Loading music…"), !!loadError);
+  $("#home-status").classList.toggle("loading-status", pending);
   $("#home-retry").hidden = !loadError;
   for (const section of $$(".home-page .home-section")) section.hidden = !loaded;
+  const libraryLoading = $("#home-library-loading");
+  libraryLoading.hidden = !pending;
+  $("#home-library").hidden = !loaded;
+  const librarySection = libraryLoading.closest("section");
+  librarySection.hidden = !loaded && !pending;
+  librarySection.setAttribute("aria-busy", String(pending));
   $("#home-week-section").hidden = !loaded || usingSavedList || !CFG.accounts;
   if (!loaded) return;
 
@@ -244,12 +255,17 @@ function renderHome() {
   const fresh = visibleTracks.filter((track) => previews.has(track.channel) && dayKey(new Date(track.date)) === today);
   $("#home-today").innerHTML = homeTracks(items(fresh.slice(0, 4)), "No new public tracks today.", true);
   if (CFG.accounts) {
+    if (!usingSavedList && weeklyPlays === undefined) void refreshHomeWeek();
     const popular = (weeklyPlays || []).flatMap(({ key, plays }) => {
       const track = playable(key);
       return track && previews.has(track.channel) ? [{ track, plays }] : [];
     }).slice(0, 4);
-    $("#home-week").innerHTML = homeTracks(popular, weeklyPlays === undefined ? "Loading weekly plays…"
-      : weeklyPlays === null ? "Weekly plays are unavailable right now." : "No public plays recorded this week.", true);
+    const week = $("#home-week");
+    const waiting = weeklyPlays === undefined && navigator.onLine;
+    week.setAttribute("aria-busy", String(waiting));
+    week.innerHTML = waiting ? `<p class="loading-status" role="status">Loading weekly plays…</p>
+      <ul class="home-tracks home-shelf" aria-hidden="true">${`<li class="home-track">${skeletonArt}${skeletonCopy}</li>`.repeat(2)}</ul>`
+      : homeTracks(popular, weeklyPlays == null ? "Weekly plays are unavailable right now." : "No public plays recorded this week.", true);
   }
 }
 
@@ -313,7 +329,7 @@ function changePlaylistFilters() {
     nextPick = null;
     renderNext();
   }
-  renderPlaylist(playlists.get(id) || channelInfo.get(id));
+  renderPlaylist(playlists.get(id) || channelInfo.get(id), true);
   if ($("#play-mix")) $("#play-mix").disabled = !$("#explore-list .track-play");
 }
 playlistSearch.oninput = changePlaylistFilters;
@@ -331,7 +347,8 @@ function openPlaylist(playlist) {
   return renderPlaylist(playlist);
 }
 
-function renderPlaylist(channel) {
+const exploreTracksMore = $("#explore-tracks-more");
+function renderPlaylist(channel, reset = false) {
   const mix = playlists.has(channel.id);
   const available = channelTracks(channel.id);
   const filters = playlistFilters.get(channel.id);
@@ -340,9 +357,13 @@ function renderPlaylist(channel) {
   if (!status && missingChannels.includes(channel.id)) status = "This playlist is waiting for a successful sync.";
   if (!status && !tracks.length) status = available.length ? "No tracks match." : "There are no tracks in this playlist yet.";
   if (!status && available.length !== tracks.length) status = `${tracks.length} of ${available.length} tracks`;
+  const previous = $("#explore-list");
+  const visible = !reset && previous?.dataset.playlist === channel.id
+    ? Math.max(trackBatchSize, previous.children.length) : trackBatchSize;
   $("#explore-content").innerHTML = `
     <div class="track-head track-grid" aria-hidden="true" ${tracks.length ? "" : "hidden"}><span>Title</span><span>${mix ? "Artist / Channel" : "Artist"}</span><span>Time</span></div>
-    <ul id="explore-list" data-playlist="${esc(channel.id)}" ${mix ? "" : "data-channel"} aria-label="Playlist tracks">${tracks.map((track) => trackRow(track, mix)).join("")}</ul>`;
+    <ul id="explore-list" data-playlist="${esc(channel.id)}" ${mix ? "" : "data-channel"} aria-label="Playlist tracks"></ul>`;
+  showTrackBatches($("#explore-list"), exploreTracksMore, tracks, visible, mix);
   setStatus("#explore-status", status);
   return available.length;
 }
@@ -365,6 +386,7 @@ function playlistLinks(groups) {
 const playlistPageSize = 24;
 let playlistLimit = playlistPageSize;
 function renderPlaylists() {
+  if (catalogPending()) return renderExploreLoading("Loading playlists…", "mix-list");
   const query = $("#mix-q").value.trim().toLowerCase();
   const kind = $("#mix-kind").value;
   const matches = [...playlists.values()].filter(group =>
@@ -374,6 +396,14 @@ function renderPlaylists() {
     (matches.length > playlistLimit ? '<button type="button" class="btn feed-more" data-more-playlists>Show more playlists</button>' : "");
   setStatus("#explore-status", loadError || (lastTrackList === undefined ? "Loading playlists…" :
     matches.length ? "" : usingSavedList ? "No matching playlists in saved music." : "No matching playlists."));
+}
+
+function renderExploreLoading(message, layout) {
+  const content = $("#explore-content");
+  content.setAttribute("aria-busy", "true");
+  content.innerHTML = `<ul class="${layout}" aria-hidden="true">${trackSkeletons(6)}</ul>`;
+  $("#explore-status").classList.add("loading-status");
+  setStatus("#explore-status", message);
 }
 $("#mix-q").oninput = $("#mix-kind").onchange = () => {
   playlistLimit = playlistPageSize;
@@ -392,6 +422,11 @@ function renderExplore() {
     .sort((a, b) => (b.tier === "featured") - (a.tier === "featured") || channelTitle(a).localeCompare(channelTitle(b)));
   const publicIds = new Set(publicChannels.map((item) => item.id));
   const content = $("#explore-content");
+  exploreTracksMore.hidden = true;
+  exploreTracksMore.onclick = null;
+  trackBatchObserver?.unobserve(exploreTracksMore);
+  content.setAttribute("aria-busy", "false");
+  $("#explore-status").classList.remove("loading-status");
   const loaded = lastTrackList !== undefined;
   const sub = mixes ? Boolean(mixId) : Boolean(requested && tab === "feed");
   let status = loadError || (loaded ? "" : "Loading channels…");
@@ -409,6 +444,7 @@ function renderExplore() {
     $("#page-explore .home-links").hidden = true;
     $("#explore-title").textContent = mix ? mix.name : "Playlists";
     if (!mixId) return renderPlaylists();
+    if (catalogPending()) return renderExploreLoading("Loading playlist…", "track-skeleton-list");
     if (!mix) {
       content.replaceChildren();
       return setStatus("#explore-status", status || "This playlist is unavailable.");
@@ -426,7 +462,11 @@ function renderExplore() {
     };
     return;
   }
-  if (CFG.accounts && topPlays === undefined) void loadTop();
+  if (!sub && tab === "feed" && !usingSavedList && !loadError && CFG.accounts && topPlays === undefined) void loadTop();
+  if (catalogPending()) {
+    return renderExploreLoading(sub ? "Loading playlist…" : tab === "channels" ? "Loading channels…" : "Loading recommendations…",
+      tab === "channels" ? "collection-list results channel-skeleton-list" : "track-skeleton-list");
+  }
 
   if (sub) {
     if (!channel) {

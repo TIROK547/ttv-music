@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from pydantic import AnyHttpUrl
 from psycopg.rows import dict_row
+from starlette.websockets import WebSocketDisconnect
 from telethon.tl.types import Channel, ChatInviteAlready
 
 import accounts
@@ -85,6 +86,23 @@ class AccountsTest(unittest.TestCase):
         self.assertIn("httponly", result.headers["set-cookie"].lower())
         self.assertIsNone(result.json()["email"])
         return result.json()["id"], self.client.cookies.get(accounts.COOKIE)
+
+    def test_device_session(self):
+        listener, token = self.sign_up("owner")
+        url = f"/api/devices?listener={listener}"
+        headers = {"origin": "http://testserver"}
+        with patch("devices.SITE_URL", "http://testserver"):
+            with self.client.websocket_connect(url, headers=headers) as socket:
+                joined = socket.receive_json()
+                self.assertEqual(joined["owner"], joined["self"])
+            with self.assertRaises(WebSocketDisconnect), self.client.websocket_connect(
+                f"/api/devices?listener={uuid4()}", headers=headers
+            ):
+                pass
+            self.request("POST", "/api/account/logout", 200)
+            self.as_user(token)
+            with self.assertRaises(WebSocketDisconnect), self.client.websocket_connect(url, headers=headers):
+                pass
 
     def as_user(self, token=None):
         self.client.cookies.clear()

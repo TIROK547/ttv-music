@@ -25,6 +25,7 @@
     <script src="/static/forms.js?v={{V}}" defer></script>
     <script src="/static/app.js?v={{V}}" data-version="{{V}}" defer></script>
     <script src="/static/feed.js?v={{V}}" defer></script>
+    <script src="/static/devices.js?v={{V}}" defer></script>
     <script src="/static/community.js?v={{V}}" defer></script>
   </head>
   <body>
@@ -64,11 +65,19 @@
             <a class="btn" href="#explore"><span data-ic="spark"></span>For You</a>
             <a class="btn" href="#explore/~channels"><span data-ic="explore"></span>Discover</a>
           </nav>
-          <p id="home-status" role="status">Loading music…</p>
+          <p id="home-status" class="loading-status" role="status">Loading music…</p>
           <button type="button" class="btn" id="home-retry" hidden>Retry</button>
-          <section class="home-section" aria-labelledby="home-library-title" hidden>
+          <section class="home-section" aria-labelledby="home-library-title" aria-busy="true">
             <div class="home-section-head"><h2 id="home-library-title">Your library</h2><a href="#library">View library</a></div>
             <div id="home-library"></div>
+            <ul id="home-library-loading" class="home-tracks" aria-hidden="true">
+              <li class="home-track"><span class="th skeleton-fill"></span><span class="skeleton-copy"><i class="skeleton-fill"></i><i class="skeleton-fill"></i></span></li>
+              <li class="home-track"><span class="th skeleton-fill"></span><span class="skeleton-copy"><i class="skeleton-fill"></i><i class="skeleton-fill"></i></span></li>
+              <li class="home-track"><span class="th skeleton-fill"></span><span class="skeleton-copy"><i class="skeleton-fill"></i><i class="skeleton-fill"></i></span></li>
+              <li class="home-track"><span class="th skeleton-fill"></span><span class="skeleton-copy"><i class="skeleton-fill"></i><i class="skeleton-fill"></i></span></li>
+              <li class="home-track"><span class="th skeleton-fill"></span><span class="skeleton-copy"><i class="skeleton-fill"></i><i class="skeleton-fill"></i></span></li>
+              <li class="home-track"><span class="th skeleton-fill"></span><span class="skeleton-copy"><i class="skeleton-fill"></i><i class="skeleton-fill"></i></span></li>
+            </ul>
           </section>
           <section class="home-section" id="home-playlists-section" aria-labelledby="home-playlists-title" hidden>
             <div class="home-section-head"><h2 id="home-playlists-title">Public playlists</h2><a href="#explore/~playlists">All playlists</a></div>
@@ -133,8 +142,9 @@
                 <span>Title</span><span>Artist / Channel</span><span>Time</span>
               </div>
               <ul id="list" aria-label="Tracks"></ul>
+              <button type="button" class="btn feed-more" id="library-tracks-more" aria-controls="list" hidden>Show more tracks</button>
             </div>
-            <p id="st" role="status">Loading tracks…</p>
+            <p id="st" class="loading-status" role="status">Loading tracks…</p>
             <button type="button" class="btn" id="retry" hidden>Retry</button>
             <a class="btn" id="library-explore" href="#explore/~channels" hidden>Discover channels</a>
           </section>
@@ -169,6 +179,9 @@
               </div>
               <section id="lyrics-panel" class="lyrics-panel" aria-label="Lyrics" hidden>
                 <p id="lyrics-status" role="status"></p>
+                <div id="lyrics-loading" aria-hidden="true" hidden>
+                  <i class="skeleton-fill"></i><i class="skeleton-fill"></i><i class="skeleton-fill"></i>
+                </div>
                 <ol id="lyrics-lines" tabindex="0" aria-label="Synced lyrics" hidden></ol>
                 <p id="lyrics-text" dir="auto" tabindex="0" hidden></p>
               </section>
@@ -211,6 +224,7 @@
           </div>
           <p id="explore-status" role="status"></p>
           <div id="explore-content"></div>
+          <button type="button" class="btn feed-more" id="explore-tracks-more" aria-controls="explore-content" hidden>Show more tracks</button>
         </section>
 
         <section class="subpage" id="page-invite" aria-labelledby="invite-title" hidden>
@@ -448,7 +462,7 @@
     <section id="deck" class="dock" aria-label="Music player">
       <button type="button" class="dock-track" id="dock-expand" aria-label="Open full-screen player" aria-describedby="dock-title" aria-haspopup="dialog" aria-controls="full-player">
         <span class="dock-art"><span data-ic="note"></span><img id="dock-cover" alt="" hidden></span>
-        <span class="dock-meta"><strong id="dock-title" dir="auto">Nothing playing</strong><small id="dock-artist" dir="auto"></small></span>
+        <span class="dock-meta"><strong id="dock-title" dir="auto">Nothing playing</strong><small id="dock-artist" dir="auto"></small><small id="output-label"></small></span>
       </button>
       <div class="transport">
         <div class="tr">
@@ -471,6 +485,7 @@
         <button class="ib" id="rep" aria-label="Repeat" aria-pressed="false"><span data-ic="rep"></span></button>
         <button class="ib" id="fav" aria-label="Like" aria-pressed="false"><span data-ic="heart"></span></button>
         <button class="ib" id="vizb" aria-label="Change visualizer"><span data-ic="viz"></span></button>
+        <button class="ib" id="devices-button" hidden aria-label="Playback devices" title="Playback devices" aria-haspopup="dialog" aria-controls="devices-dialog"><span data-ic="devices"></span></button>
       </div>
     </section>
     <dialog id="full-player" aria-labelledby="full-player-title">
@@ -490,6 +505,15 @@
           </div>
         </header>
       </div>
+    </dialog>
+    <dialog id="devices-dialog" class="action-dialog" aria-labelledby="devices-title">
+      <header class="dialog-head">
+        <h2 id="devices-title">Playback devices</h2>
+        <form method="dialog"><button class="ib" aria-label="Close"><span data-ic="close"></span></button></form>
+      </header>
+      <p id="devices-status" role="status"></p>
+      <div id="devices-list"></div>
+      <button class="btn" type="button" id="devices-retry" hidden>Reconnect</button>
     </dialog>
     <dialog id="help" aria-labelledby="help-title">
       <div class="dialog-head"><h2 id="help-title">Keyboard shortcuts</h2>

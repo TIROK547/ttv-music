@@ -2,7 +2,7 @@ FROM python:3.12-slim
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY app.py accounts.py avatars.py storage.py library.py lyrics.py cover_art.py media_duration.py .
+COPY app.py accounts.py devices.py avatars.py storage.py library.py lyrics.py cover_art.py media_duration.py .
 COPY scripts scripts
 COPY templates templates
 COPY static static

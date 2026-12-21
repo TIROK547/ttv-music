@@ -4,6 +4,8 @@ opentelemetry-api<1.46
 httpx
 pydantic>=2,<3
 uvicorn
+websockets>=14,<17
+redis>=5,<8
 qrcode[png]>=8.2,<9
 boto3>=1.36,<2
 psycopg[binary,pool]>=3.2,<4
