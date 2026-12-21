@@ -87,7 +87,7 @@ COOKIE_NOTICE = (BASE / "templates" / "cookie-notice.html").read_text(encoding="
 ASSET_VERSION = hashlib.sha256(
     (PAGE + LANDING_PAGE + ADMIN_PAGE + PRIVACY_PAGE + COOKIE_NOTICE + PRIVACY_POLICY_VERSION).encode() + b"".join(
         (BASE / "static" / name).read_bytes()
-        for name in ("landing.css", "landing-records.js", "style.css", "listener.css", "app.js", "devices.js", "community.js", "forms.js", "feed.js", "admin.js", "sw.js", "icon.svg", "icon.png")
+        for name in ("landing.css", "landing.js", "landing-records.js", "style.css", "listener.css", "app.js", "devices.js", "community.js", "forms.js", "feed.js", "admin.js", "sw.js", "icon.svg", "icon.png")
     )
 ).hexdigest()[:12]
 MAX_USERS = max(0, int(os.getenv("MAX_USERS_PER_HOUR", "20")))

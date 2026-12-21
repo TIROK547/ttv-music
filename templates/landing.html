@@ -49,32 +49,48 @@
       </section>
     </div>
     <section class="showcase" id="tour-player">
-      <h2>Inside the player.</h2>
-      <div class="show-grid">
-        <div class="screen"><img id="preview" src="/static/landing/library.webp?v={{V}}" alt="Searching the {{SITE_NAME}} library during playback" loading="lazy" decoding="async"></div>
-        <div class="choices" aria-label="Player previews">
-          <button type="button" aria-pressed="true" data-image="library" data-alt="Searching the {{SITE_NAME}} library during playback">Library <span>↗</span></button>
-          <button type="button" aria-pressed="false" data-image="lyrics" data-alt="The full-screen player showing synced Persian lyrics">Synced lyrics <span>↗</span></button>
-          <button type="button" aria-pressed="false" data-image="channels" data-alt="A channel page with its track list">Channels <span>↗</span></button>
-          <button type="button" aria-pressed="false" data-image="playback" data-alt="Playback settings with crossfade and sleep timer">Playback <span>↗</span></button>
+      <h2>Inside the <em>player.</em></h2>
+      <div class="choices" role="group" aria-label="Player previews">
+        <button type="button" aria-expanded="false" aria-controls="view-library">
+          <span class="sleeve" aria-hidden="true"><img src="/static/landing/library.webp?v={{V}}" alt="" loading="lazy"><i class="vinyl-disc"></i></span>
+          Library <span class="arrow" aria-hidden="true">↗</span>
+        </button>
+        <div class="preview" id="view-library" aria-hidden="true">
+          <img src="/static/landing/library.webp?v={{V}}" alt="Searching the {{SITE_NAME}} library during playback" loading="lazy">
+        </div>
+        <button type="button" aria-expanded="false" aria-controls="view-lyrics">
+          <span class="sleeve" aria-hidden="true"><img src="/static/landing/lyrics.webp?v={{V}}" alt="" loading="lazy"><i class="vinyl-disc"></i></span>
+          Synced lyrics <span class="arrow" aria-hidden="true">↗</span>
+        </button>
+        <div class="preview" id="view-lyrics" aria-hidden="true">
+          <img src="/static/landing/lyrics.webp?v={{V}}" alt="The full-screen player showing synced Persian lyrics" loading="lazy">
+        </div>
+        <button type="button" aria-expanded="false" aria-controls="view-channels">
+          <span class="sleeve" aria-hidden="true"><img src="/static/landing/channels.webp?v={{V}}" alt="" loading="lazy"><i class="vinyl-disc"></i></span>
+          Channels <span class="arrow" aria-hidden="true">↗</span>
+        </button>
+        <div class="preview" id="view-channels" aria-hidden="true">
+          <img src="/static/landing/channels.webp?v={{V}}" alt="A channel page with its track list" loading="lazy">
+        </div>
+        <button type="button" aria-expanded="false" aria-controls="view-playback">
+          <span class="sleeve" aria-hidden="true"><img src="/static/landing/playback.webp?v={{V}}" alt="" loading="lazy"><i class="vinyl-disc"></i></span>
+          Playback <span class="arrow" aria-hidden="true">↗</span>
+        </button>
+        <div class="preview" id="view-playback" aria-hidden="true">
+          <img src="/static/landing/playback.webp?v={{V}}" alt="Playback settings with crossfade and sleep timer" loading="lazy">
         </div>
       </div>
     </section>
   </main>
   <a class="following" href="/listen#explore" hidden><span class="pressing" aria-hidden="true"><i></i></span><span class="following-text"></span><span aria-hidden="true">↗</span></a>
-  <footer id="tour-start"><a class="brand" href="#tour-top">{{WORDMARK}}</a><a href="/privacy">Privacy policy</a><a href="#tour-top">Back to top ↑</a><strong aria-hidden="true">{{WORDMARK}}</strong></footer>
+  <footer id="tour-start">
+    <a class="brand" href="#tour-top">{{WORDMARK}}</a>
+    <a href="/privacy">Privacy policy</a>
+    <a href="#tour-top">Back to top ↑</a>
+  </footer>
+  <div class="water" aria-hidden="true"></div>
   <script defer src="/static/feed.js?v={{V}}"></script>
   <script defer src="/static/landing-records.js?v={{V}}"></script>
-  <script>
-    const preview = document.querySelector('#preview');
-    const choices = document.querySelectorAll('.choices button');
-    for (const button of choices) {
-      button.addEventListener('click', () => {
-        for (const choice of choices) choice.setAttribute('aria-pressed', String(choice === button));
-        preview.src = '/static/landing/' + button.dataset.image + '.webp?v={{V}}';
-        preview.alt = button.dataset.alt;
-      });
-    }
-  </script>
+  <script type="module" src="/static/landing.js?v={{V}}"></script>
 </body>
 </html>
