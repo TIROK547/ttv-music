@@ -128,7 +128,7 @@ h2 { font-size: clamp(3.2rem,6.6vw,8.5rem); }
 .preview[aria-hidden=false] img { opacity: 1; transform: none; }
 .water {
   position: fixed; inset: 0; pointer-events: none; z-index: 5;
-  background-size: cover; mix-blend-mode: hard-light; filter: contrast(2.2); opacity: .46;
+  background-size: cover; mix-blend-mode: hard-light; filter: contrast(1.6); opacity: .2;
 }
 .following { position: fixed; z-index: 4; bottom: max(14px,env(safe-area-inset-bottom)); right: var(--margin); display: flex; align-items: center; gap: .55rem; padding: 5px 13px 5px 5px; background: #faf8fd; color: var(--ink); border: 1px solid #21163133; border-radius: 50px; box-shadow: 0 4px 20px #211d3024; max-width: min(250px,66vw); }
 .following .pressing { width: 36px; aspect-ratio: 1; position: relative; flex: none; }
