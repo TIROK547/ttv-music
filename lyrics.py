@@ -6,7 +6,7 @@ from difflib import SequenceMatcher
 import httpx
 
 SEARCH_URL = "https://lrclib.net/api/search"
-CLIENT = "TTV Music/1.0 (https://music.tirok.ir)"
+CLIENT = "Tynx/1.0 (https://music.tirok.ir)"
 ARTIST_SEPARATOR = re.compile(r"\s*(?:[,،，&;/+•\x00]|\s+(?:x|with|and|feat\.?|ft\.?)\s+)\s*", re.I)
 EDITION = re.compile(
     r"(?:[\[(]|\s[-–—]\s)\s*([^\])]*(?:remix|\blive\b|acoustic|sped[ -]up|slowed|nightcore|instrumental|karaoke)[^\])]*)(?:[\])]|$)",

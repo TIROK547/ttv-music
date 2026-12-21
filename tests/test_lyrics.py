@@ -16,7 +16,7 @@ def record(identifier, title, artist, duration, *, timed=None, plain=None):
 class LyricsTest(unittest.IsolatedAsyncioTestCase):
     async def lookup(self, title, artist, duration, search):
         def respond(request):
-            self.assertIn("TTV Music", request.headers["User-Agent"])
+            self.assertIn("Tynx", request.headers["User-Agent"])
             return httpx.Response(200, json=search(request.url.params))
 
         with patch("lyrics.asyncio.sleep", new_callable=AsyncMock):

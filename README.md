@@ -1,4 +1,4 @@
-# TTV Music
+# Tynx
 
 See [live hosting and rollback](deploy/README.md) for the Netlify frontend, Cloudflare route, temporary Railway API, public ParsPack setting and Supabase scheduler. The private-storage instructions below describe the default configuration.
 
@@ -23,7 +23,7 @@ It includes a searchable player, public Explore playlists, optional accounts, an
 - Each channel playlist has its own search, sort order and Liked filter. Start a track there to play from that selection. Filters are kept for the current page session, independently of the Library.
 - Track menu for Play next, Download, sharing, and blacklisting a song or its singer. Manage the blacklist in **Settings → Playlist**.
 - Playback settings for a sleep timer and a 0–15 second crossfade
-- Switch between **Library**, **For You**, and **Discover** with a tap or a swipe on mobile. Follow channels from either browse list or a TTV Music invite link. In **Library → Channels**, select the followed channels you want to play together.
+- Switch between **Library**, **For You**, and **Discover** with a tap or a swipe on mobile. Follow channels from either browse list or a Tynx invite link. In **Library → Channels**, select the followed channels you want to play together.
 - Download individual tracks or get ZIPs for featured channels from Discover or Settings
 - Responsive: phones, tablets, laptops and big screens, portrait and landscape
 - Optional username/password accounts with verified email recovery, channel requests, privacy controls, and account deletion
@@ -48,11 +48,11 @@ It includes a searchable player, public Explore playlists, optional accounts, an
 
 To request a channel, sign in and open **Profile → Your channels**. Paste a public Telegram username, a `t.me/username` link, or an invite link such as `t.me/+…`. The request shows **Awaiting review** in both Profile and **Admin → Channels**. In Admin, use **Check data** to queue a Telegram scan that counts tracks, duration, and audio size from metadata. The page shows progress and the final totals as the scheduled collector processes the request. Set the status to **Approved** and save to notify the requester. Track names and covers appear as the collector discovers them. Audio becomes playable as each upload finishes.
 
-For private Telegram channels, the Telegram account used to create `TG_SESSION` must already be a channel member. Check that the requester should have access before approving. The music starts private. After approval, its current owner can publish it for anyone to play on TTV Music or make it private again under **Profile → Your channels**. An admin can change the **Owner** in the channel settings. Keep the Telegram invite valid until the first sync resolves it. The worker then saves the Telegram channel ID and clears the invite from the request.
+For private Telegram channels, the Telegram account used to create `TG_SESSION` must already be a channel member. Check that the requester should have access before approving. The music starts private. After approval, its current owner can publish it for anyone to play on Tynx or make it private again under **Profile → Your channels**. An admin can change the **Owner** in the channel settings. Keep the Telegram invite valid until the first sync resolves it. The worker then saves the Telegram channel ID and clears the invite from the request.
 
-Use **Profile → Your channels → Invite link** to share an approved public or private channel. Admins manage links for site-owned channels in **Admin**. Recipients sign in and accept the link to follow the channel. Accepting a link while the music is private grants access to that music on TTV Music. Public follows do not grant access after the music becomes private. Replacing or disabling a link stops future redemptions; listeners who already accepted a private invite keep access while they follow. Changing channel ownership or music visibility disables the previous link. TTV Music invites never reveal the Telegram invite.
+Use **Profile → Your channels → Invite link** to share an approved public or private channel. Admins manage links for site-owned channels in **Admin**. Recipients sign in and accept the link to follow the channel. Accepting a link while the music is private grants access to that music on Tynx. Public follows do not grant access after the music becomes private. Replacing or disabling a link stops future redemptions; listeners who already accepted a private invite keep access while they follow. Changing channel ownership or music visibility disables the previous link. Tynx invites never reveal the Telegram invite.
 
-For an existing deployment, add the old channels in Admin and run a sync into the private bucket before switching production to Supabase. If old copies were publicly accessible, remove or secure the old public objects and invalidate any CDN cache before relying on channel privacy. The managed sync does not modify the old bucket. An owner's visibility change or account deletion takes effect immediately for new app requests; already issued media URLs expire within five minutes, and deleted channels' storage objects are purged by the next successful sync. Making a channel private on TTV Music does not change its visibility on Telegram.
+For an existing deployment, add the old channels in Admin and run a sync into the private bucket before switching production to Supabase. If old copies were publicly accessible, remove or secure the old public objects and invalidate any CDN cache before relying on channel privacy. The managed sync does not modify the old bucket. An owner's visibility change or account deletion takes effect immediately for new app requests; already issued media URLs expire within five minutes, and deleted channels' storage objects are purged by the next successful sync. Making a channel private on Tynx does not change its visibility on Telegram.
 
 When reusing the existing bucket, set `TTV_LEGACY_BRIDGE` to the comma-separated IDs of the existing public channels during the cutover. The player reads their legacy indexes using signed URLs until the managed indexes are available. Verify signed playback before making the bucket private, then run a managed sync and remove `TTV_LEGACY_BRIDGE` after the channels have been imported.
 
@@ -117,7 +117,7 @@ Player settings are environment variables in Vercel, or in `.env` for local runs
 |---|---|---|
 | `LIBRARY_URL` | required for playback | Public `index.json` URL printed by the sync job. With `CHANNELS`, use an S3 URL ending in `/ttv-music/<channel>/index.json`. |
 | `CHANNELS` | uses one index if unset | Comma-separated public Telegram channel usernames synced to the same S3 bucket |
-| `SITE_NAME` | `TTV Music` | Site name in the page title and navigation |
+| `SITE_NAME` | `Tynx` | Site name in the page title and navigation |
 | `DEFAULT_THEME` | `system` | `dark`, `light`, `system`, `terminal`, `spotify`, `cyberpunk`, `study`, `arcade`, `minecraft`, `omarchy`, `windows11`, or `vicecity`. Visitors can switch, and their choice is remembered |
 | `FOOTER_TEXT` | empty | Text shown in the footer |
 | `FOOTER_LINKS` | empty | Footer links as `Label\|URL`, comma separated. Only `http(s)` links are accepted |

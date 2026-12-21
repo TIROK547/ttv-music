@@ -66,8 +66,8 @@ def configured_libraries() -> tuple[dict[str | None, str], str]:
 
 LIBRARY_URLS, LEGACY_CHANNEL = ({}, "") if DATABASE_URL else configured_libraries()
 SITE_NAME = os.getenv("SITE_NAME", "").strip()
-if not SITE_NAME or SITE_NAME.casefold() == "tirok music":
-    SITE_NAME = "TTV Music"
+if not SITE_NAME or SITE_NAME.casefold() in {"tirok music", "ttv music"}:
+    SITE_NAME = "Tynx"
 DEFAULT_THEME = os.getenv("DEFAULT_THEME", "system").strip().lower()
 if DEFAULT_THEME not in ("dark", "light", "system", "terminal", "spotify", "cyberpunk", "study", "arcade", "minecraft", "omarchy", "windows11", "vicecity"):
     DEFAULT_THEME = "system"
@@ -165,7 +165,7 @@ seen: dict[str, float] = {}  # ip -> last activity (memory only, never persisted
 
 BUSY_PAGE = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <title>busy</title><body style="background:#0b0905;color:#ffb000;font:16px/1.6 ui-monospace,Menlo,Consolas,monospace;padding:12vh 8vw">
-<p>ttv-music:~$ connect</p><p>error: the server is at its hourly listener limit.</p>
+<p>tynx:~$ connect</p><p>error: the server is at its hourly listener limit.</p>
 <p>try again in about {m} minute(s).</p>"""
 
 
