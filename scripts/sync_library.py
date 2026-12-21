@@ -157,7 +157,7 @@ class S3Bucket:
     def check_public(self, index_key: str, has_index: bool) -> None:
         key = index_key
         probe = {}
-        probe_body = b"ttv-music"
+        probe_body = b"tynx"
         if not has_index:
             key = f"{index_key}.check-{uuid4().hex}"
             result = self.upload_bytes(key, probe_body, "text/plain", cache_control="no-store")
@@ -178,7 +178,7 @@ class S3Bucket:
 
     def check_private(self, prefix: str) -> None:
         key = f"{prefix}/.check-{uuid4().hex}"
-        result = self.upload_bytes(key, b"ttv-music", "text/plain")
+        result = self.upload_bytes(key, b"tynx", "text/plain")
         version = {"VersionId": result["VersionId"]} if "VersionId" in result else {}
         try:
             with urlopen(self.url(key), timeout=10):
@@ -582,7 +582,7 @@ async def sync_channels(tg, storage, channels, *, db=None):
                 print(f"Syncing {label}", flush=True)
             try:
                 output = redirect_stdout(quiet) if managed else nullcontext()
-                with TemporaryDirectory(prefix="ttv-music-") as workspace, output:
+                with TemporaryDirectory(prefix="tynx-") as workspace, output:
                     entity = None
                     if invite:
                         entity = await resolve_private_invite(tg, db, channel, generation, invite)

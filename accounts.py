@@ -475,7 +475,7 @@ async def deliver_email(client, email, purpose, token):
         response = await client.post("https://api.resend.com/emails", headers={
             "Authorization": f"Bearer {MAIL_KEY}",
         }, json={
-            "from": MAIL_FROM, "to": [email], "subject": f"{label} · Tynx",
+            "from": MAIL_FROM, "to": [email], "subject": f"{label} · tynx",
             "text": f"{label}: {SITE_URL}/#account?{purpose}={token}\n\nThis link expires in 30 minutes.",
         })
         response.raise_for_status()

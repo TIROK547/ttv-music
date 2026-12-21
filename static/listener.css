@@ -192,8 +192,7 @@ body:not(.playing) #player-effects { opacity: .055; }
   html:has(:is(#page-library, #page-explore):not([hidden]) .home-links:not([hidden])) { scroll-padding-top: calc(102px + env(safe-area-inset-top)); }
   .shell { min-height: calc(100dvh - var(--measured-dock, var(--dock-height)) - 8px); }
   .sidebar { padding-inline: max(var(--edge), env(safe-area-inset-left)) max(8px, env(safe-area-inset-right)); border-bottom: 0; }
-  .brand { font-size: 1.1rem; gap: 9px; font-weight: 760; }
-  .brand-icon { width: 27px; height: 27px; }
+  .brand { font-size: 1.1rem; font-weight: 760; }
   #nav-toggle { border: none; background: transparent; color: var(--tx); }
   #nav-toggle svg { width: 26px; height: 26px; }
   .page-head h1 { font-size: clamp(2rem, 10vw, 3rem); line-height: 1.14; }

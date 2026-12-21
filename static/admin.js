@@ -102,7 +102,7 @@ function adminChannelForm(channel, users) {
     <label>Title override<input name="title" value="${esc(title)}" maxlength="100"></label>
     <label>Owner<select name="owner_id" ${inviteOnly ? "required" : ""}>${inviteOnly ? "" : '<option value="">Site-owned</option>'}${users.map((user) =>
       `<option value="${user.id}" ${user.id === owner ? "selected" : ""}>@${user.username}</option>`).join("")}</select></label>
-    ${inviteOnly ? `<p>Music is ${visibility} on Tynx. The owner controls who can listen. The sync account must already be a channel member.
+    ${inviteOnly ? `<p>Music is ${visibility} on tynx. The owner controls who can listen. The sync account must already be a channel member.
       ${invite ? `<a href="https://t.me/+${encodeURIComponent(invite)}" target="_blank" rel="noopener noreferrer">Open Telegram invite</a>` : ""}</p>`
       : options("visibility", ["public", "private"], visibility)}
     ${options("status", ["pending", "approved", "rejected"], status)}

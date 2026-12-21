@@ -28,8 +28,9 @@ a:focus-visible, button:focus-visible { outline: 3px solid #6746cb; outline-offs
   border-radius: 40px;
 }
 .brand, .pill, nav { display: inline-flex; align-items: center; }
-.brand { font-weight: 760; letter-spacing: -.05em; gap: .25em; }
-.brand svg { width: 1.5em; fill: currentColor; }
+.brand { font-weight: 760; letter-spacing: -.05em; }
+.brand .wordmark { width: 78px; }
+footer strong .wordmark { display: block; width: min(100%, 3.2em); }
 nav { gap: 1.4rem; }
 nav a, footer a { font-size: .94rem; }
 nav a:hover, footer a:hover, .steps a:hover { text-decoration: underline; }

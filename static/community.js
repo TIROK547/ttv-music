@@ -849,7 +849,7 @@ function renderAccount() {
         <form class="fields avatar-fields" data-account-action="avatar">${avatarFields(account.avatar_revision, "Remove image")}</form>`, 'id="profile-editor"')}</ul>
     </section>
     <section class="settings-section"><h2>Your channels</h2>
-      <p>Paste a public Telegram username or an invite link. Music from invite-only channels starts private. After approval, you can share a Tynx invite with specific people or make the music public. Your Telegram invite stays private.</p>
+      <p>Paste a public Telegram username or an invite link. Music from invite-only channels starts private. After approval, you can share a tynx invite with specific people or make the music public. Your Telegram invite stays private.</p>
       <form class="fields" data-account-action="request">
         <label>Telegram username or invite link<input id="channel-request" name="channel" placeholder="@channel or t.me/+…" maxlength="130" required autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="channel-request-status"></label>${submit("Request channel")}
       </form>
@@ -890,7 +890,7 @@ function renderAccountSettings() {
           ${account.email || account.pending_email ? '<button class="btn" type="submit" value="remove" formnovalidate>Remove email</button>' : ""}</div>
         </form>
         ${CFG.recovery ? "" : "<p>Email verification is currently unavailable.</p>"}`)}
-      ${expandableRow("Delete account", `<p>This deletes your account, listening history, likes, blacklist, and all channels you own from Tynx.</p>
+      ${expandableRow("Delete account", `<p>This deletes your account, listening history, likes, blacklist, and all channels you own from tynx.</p>
         <form class="fields" data-account-action="delete">${passwordField("Current password")}${submit("Permanently delete my account")}</form>`)}</ul>
       <button class="btn" type="button" data-logout>Sign out</button>`;
 }
@@ -1046,7 +1046,7 @@ async function handleAccountClick({ target }) {
   const { channel, channelVisibility, removeChannel, manageInvite } = button.dataset;
   if (manageInvite) return openChannelInvite(ownedChannels.find((item) => item.id === manageInvite));
   if (!channelVisibility && !removeChannel) return;
-  if (removeChannel && !confirm(`Permanently remove ${channelTitle(ownedChannels.find((item) => item.id === removeChannel) ?? { id: removeChannel })} from Tynx?`)) return;
+  if (removeChannel && !confirm(`Permanently remove ${channelTitle(ownedChannels.find((item) => item.id === removeChannel) ?? { id: removeChannel })} from tynx?`)) return;
   const status = "#channel-request-status";
   button.disabled = true;
   try {
@@ -1057,7 +1057,7 @@ async function handleAccountClick({ target }) {
     }
     await updateCommunity();
     renderAccount();
-    if ($(status)) setStatus(status, removeChannel ? "Channel removed." : `Music is now ${channelVisibility} on Tynx.`);
+    if ($(status)) setStatus(status, removeChannel ? "Channel removed." : `Music is now ${channelVisibility} on tynx.`);
   } catch (error) {
     formError(status, error.message);
   } finally {
@@ -1107,8 +1107,8 @@ function openChannelInvite(channel) {
   inviteLink.value = "";
   const name = channels.has(channel.id) ? channelName(channel.id) : channelTitle(channel);
   $("#channel-invite-description").textContent = channel.visibility === "private"
-    ? `Anyone who accepts the link can follow and listen to ${name} on Tynx.`
-    : `Share a link that lets people follow ${name} on Tynx.`;
+    ? `Anyone who accepts the link can follow and listen to ${name} on tynx.`
+    : `Share a link that lets people follow ${name} on tynx.`;
   setStatus("#channel-invite-status", channel.follow_invite_active ? "Replacing or disabling the link only affects new invitations." : "");
   showChannelInviteButtons();
   channelInviteDialog.showModal();
@@ -1157,7 +1157,7 @@ function renderInvite() {
   setStatus("#invite-status", !CFG.accounts ? "Channel invites are unavailable on this player."
     : !token ? "This invite link is invalid."
     : !accountLoaded ? "Checking your session…"
-    : account ? "Accept the invite to follow this channel on Tynx."
+    : account ? "Accept the invite to follow this channel on tynx."
     : "Sign in or create an account to follow this channel.", !available);
 }
 

@@ -246,16 +246,13 @@ svg { display: block; width: 1.25em; height: 1.25em; }
 .brand {
   display: flex;
   align-items: center;
-  gap: 13px;
   text-decoration: none;
   font: 700 clamp(16px, 1.7vw, 26px)/1.15 var(--head);
   letter-spacing: -.035em;
 }
-.brand-icon {
-  flex: none;
-  width: 46px;
-  height: 46px;
-}
+.wordmark { height: auto; }
+.brand .wordmark { width: min(100%, 110px); }
+.admin-header .wordmark { width: 68px; }
 .navigation { display: grid; gap: 4px; }
 #nav-toggle { display: none; }
 .navigation a {
@@ -528,9 +525,8 @@ input[type="range"] { margin: 0; min-width: 0; min-height: 24px; accent-color: v
     background: var(--bg);
     overflow: visible;
   }
-  .brand { font-size: .9rem; gap: 5px; min-width: 0; }
-  .brand-icon { width: 28px; height: 28px; }
-  .brand-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .brand { font-size: .9rem; min-width: 0; overflow: hidden; white-space: nowrap; }
+  .brand .wordmark { width: 78px; }
   .channel-rail, #helpb { display: none; }
   main { padding: 19px 12px; }
   .dock { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "track extras" "transport transport"; gap: 0 4px; }
@@ -932,7 +928,6 @@ a.collection-main:hover strong { text-decoration: underline; }
   font: 500 2rem/1.1 Georgia, serif;
   letter-spacing: -.035em;
 }
-[data-theme="study"] .brand-icon { width: 28px; height: 28px; }
 [data-theme="study"] .navigation a {
   min-height: 36px;
   border-radius: 0;

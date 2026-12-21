@@ -39,7 +39,7 @@ deviceSync = (() => {
       return;
     }
     status.textContent = room.moving ? "Switching playback…"
-      : room.devices.length === 1 ? "Open Tynx with this account on another device."
+      : room.devices.length === 1 ? "Open tynx with this account on another device."
       : "Choose where to play. You can control playback from any connected device.";
     list.innerHTML = room.devices.map((device, index) => {
       const current = device.id === room.owner;

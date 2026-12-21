@@ -6,6 +6,12 @@
   </style>
   <defs>
     <path id="note" d="M9 10h46l3 13h-3c-2-6-5-8-11-8h-7v27c0 8-7 14-16 14-6 0-10-3-10-7 0-6 7-11 14-11 2 0 3.5.4 5 1.2V15h-9c-6 0-9 2-12 8H6z"/>
+    <g id="wordmark">
+      <use href="#note"/>
+      <path d="M44 26h17v3l-4 1 8 18 7-18-5-1v-3h14v3l-4 1-13 30c-3 7-6 10-12 10-4 0-7-2-7-5 0-2 2-4 4-4 3 0 4 2 5 5 2 0 4-2 6-7l1-2-13-27-4-1z"/>
+      <path d="M83.5 55v-3l4-1V31l-4-1v-3l11-2 1 5c3-3 6-5 11-5 6 0 10 4 10 11v15l4 1v3h-16v-3l4-1V37c0-5-2-7-5-7s-6 2-8 5v16l4 1v3z"/>
+      <path d="M123 55v-3l4-1 10-11-8-10-5-1v-3h18v3l-4 1 5 6 5-6-3-1v-3h14v3l-5 1-9 10 9 11 5 1v3h-18v-3l4-1-6-8-6 8 4 1v3z"/>
+    </g>
   </defs>
   <use class="favicon" href="#note" fill="#35343a" stroke="#f4f3f0" stroke-width="4" stroke-linejoin="round" paint-order="stroke"/>
 </svg>

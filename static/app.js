@@ -17,7 +17,7 @@ const LS = {
 };
 const CFG = Object.assign(
   {
-    name: "Tynx",
+    name: "tynx",
     channels: [],
     legacyChannel: "",
     theme: "system",

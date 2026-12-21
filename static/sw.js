@@ -17,7 +17,7 @@ self.addEventListener("install", (event) => {
       "/static/fonts/playfair-display-latin-wght-normal.woff2",
       "/static/fonts/playfair-display-latin-wght-italic.woff2",
       "/static/fonts/dm-sans-latin-wght-normal.woff2",
-      "/static/icon.png", "/static/icon.svg", "/static/minecraft-cover.svg",
+      "/static/icon.png", "/static/icon.svg", "/static/icon.svg?v=" + VERSION, "/static/minecraft-cover.svg",
       "/static/vice-city.webp", "/static/fonts/vazirmatn-33.003.woff2",
     ].map((url) => new Request(url, { cache: "reload" })));
     await self.skipWaiting();

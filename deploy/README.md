@@ -1,4 +1,4 @@
-# Tynx hosting
+# tynx hosting
 
 Netlify serves the player, landing page, privacy page and service worker. It proxies
 `/api/*` and `/admin` to the backend. The backend checks the originating site on

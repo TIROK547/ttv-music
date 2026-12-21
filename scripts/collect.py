@@ -295,7 +295,7 @@ async def next_audio(tg, db, storage, cache, *, priority_only=False):
         prefix = channel_prefix(job["id"], job["generation"])
         _, base = track_metadata(message, prefix)
         existing = await asyncio.to_thread(storage.list_objects, f"{base}/")
-        with TemporaryDirectory(prefix="ttv-track-") as directory:
+        with TemporaryDirectory(prefix="tynx-track-") as directory:
             track = await publish_track(tg, message, storage, existing, prefix, Path(directory),
                                         PublishedTrack.model_validate(job["data"]))
         await db.execute("""
@@ -462,7 +462,7 @@ async def maintain_storage(db, storage, *, archive_limit):
     if os.getenv("S3_PUBLIC_READ") != "1":
         await asyncio.to_thread(storage.check_private, "ttv-music")
     existing = await asyncio.to_thread(storage.list_objects, prefix + "/archives/")
-    with TemporaryDirectory(prefix="ttv-archive-") as directory:
+    with TemporaryDirectory(prefix="tynx-archive-") as directory:
         url = await asyncio.to_thread(publish_archive, storage, tracks, existing, prefix, archive["id"], Path(directory))
     await db.execute("update music.imports set archive_url = %s where generation = %s", (url, archive["generation"]))
     cutoff = datetime.now(UTC) - timedelta(minutes=20)

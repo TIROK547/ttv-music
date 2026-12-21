@@ -66,8 +66,13 @@ def configured_libraries() -> tuple[dict[str | None, str], str]:
 
 LIBRARY_URLS, LEGACY_CHANNEL = ({}, "") if DATABASE_URL else configured_libraries()
 SITE_NAME = os.getenv("SITE_NAME", "").strip()
-if not SITE_NAME or SITE_NAME.casefold() in {"tirok music", "ttv music"}:
-    SITE_NAME = "Tynx"
+if not SITE_NAME or SITE_NAME.casefold() in {"tirok music", "ttv music", "ttv-music", "ttv", "tynx"}:
+    SITE_NAME = "tynx"
+WORDMARK = (
+    '<svg class="wordmark" viewBox="5 8 156 64" fill="currentColor" role="img" aria-label="tynx">'
+    '<use href="/static/icon.svg?v={{V}}#wordmark"/></svg>'
+    if SITE_NAME == "tynx" else html.escape(SITE_NAME)
+)
 DEFAULT_THEME = os.getenv("DEFAULT_THEME", "system").strip().lower()
 if DEFAULT_THEME not in ("dark", "light", "system", "terminal", "spotify", "cyberpunk", "study", "arcade", "minecraft", "omarchy", "windows11", "vicecity"):
     DEFAULT_THEME = "system"
@@ -638,6 +643,7 @@ async def download_all(request: Request, channel: str | None = None):
 
 def render_page(template):
     return (template.replace("{{COOKIE_NOTICE}}", COOKIE_NOTICE)
+            .replace("{{WORDMARK}}", WORDMARK)
             .replace("{{THEME}}", DEFAULT_THEME)
             .replace("{{V}}", ASSET_VERSION)
             .replace("{{POLICY_VERSION}}", PRIVACY_POLICY_VERSION)
