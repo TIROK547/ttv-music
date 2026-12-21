@@ -1,11 +1,13 @@
 const scene = document.querySelector('.scene');
 const stage = document.querySelector('.stage');
+const rack = document.querySelector('.picks');
 const singles = document.querySelector('.singles');
 const follower = document.querySelector('.following');
 const statusLine = document.querySelector('.pick-status');
 const managed = document.body.dataset.catalog === 'catalog';
 const picks = [];
-let selected = 0;
+let selected = -1;
+let rotation = 0;
 let heroPassed = false;
 
 function guestValue(key, fallback) {
@@ -76,25 +78,37 @@ function showCollection() {
       const button = document.createElement('button');
       button.type = 'button';
       button.textContent = track.title;
-      button.addEventListener('click', () => selectRecord(i));
+      button.addEventListener('click', () => scrollToRecord(i));
       singles.append(button);
     }
   });
   statusLine.hidden = picks.length > 0;
   statusLine.textContent = picks.length ? '' : 'No playable recommendations yet.';
-  if (picks.length) selectRecord(0);
+  rack.style.setProperty('--steps', Math.max(0, singles.childElementCount - 1));
+  if (picks.length) {
+    document.querySelector('.caption-artist').textContent = picks[0].artist;
+    document.querySelector('.caption-title').textContent = picks[0].title;
+    schedule();
+  }
 }
-function selectRecord(i) {
-  selected = i;
-  // Keep the front record above its neighbors throughout both transitions.
-  releases.forEach(({sleeve}, index) => {
-    const distance = Math.abs(index - selected);
-    sleeve.style.zIndex = releases.length - Math.min(distance, releases.length - distance);
+
+// Each choice has a stop in the sticky section. Clicking moves the same
+// scroll position as a wheel or swipe, so the two controls stay in sync.
+function scrollToRecord(i) {
+  const bounds = rack.getBoundingClientRect();
+  const steps = singles.childElementCount - 1;
+  const offset = steps ? (bounds.height - stage.clientHeight) * i / steps : 0;
+  window.scrollTo({
+    top: window.scrollY + bounds.top + offset,
+    behavior: motion.matches ? 'instant' : 'smooth',
   });
+}
+
+function selectRecord(i) {
+  if (selected === i) return;
+  selected = i;
   const track = picks[i];
   [...singles.children].forEach((button, index) => button.setAttribute('aria-pressed', String(index === i)));
-  document.querySelector('.caption-artist').textContent = track.artist;
-  document.querySelector('.caption-title').textContent = track.title;
   const link = document.querySelector('.chosen-link');
   link.href = follower.href = track.link;
   link.textContent = 'Open selected track ↗';
@@ -102,7 +116,6 @@ function selectRecord(i) {
   follower.setAttribute('aria-label', 'Open ' + track.title + ' in the player');
   follower.style.setProperty('--art', track.art);
   follower.hidden = !heroPassed;
-  schedule();
 }
 
 // Layout coordinates are relative to the stage. Each jacket keeps its identity
@@ -133,45 +146,58 @@ function measure() {
   const third = chapters[2].getBoundingClientRect();
   // On reduced motion, cut between complete compositions as each chapter arrives.
   const blend = motion.matches ? n => Number(n >= .5) : smooth;
-  const toRack = blend((h*.5-second.top)/(first.height || 1)+.46);
-  const toWall = blend((h*.5-third.top)/(second.height || 1)+.46);
+  const toRack = blend(1 - second.top / h);
+  const toWall = blend(1 - third.top / h);
+  const progress = clamp(-second.top / Math.max(1, second.height - h)) * (singles.childElementCount - 1);
+  // Hold each cover at the front for part of its scroll interval.
+  const stop = Math.floor(progress);
+  const target = stop + blend((progress - stop - .18) / .64);
   const activeStage = first.top < h && third.bottom > 0;
-  return {w, h, mobile, toRack, toWall, activeStage};
+  return {w, h, mobile, toRack, toWall, activeStage, target};
 }
 
 function draw(time) {
   frame = 0;
   if (!releases.length || document.hidden) return;
-  // Limit ambient drift to 30 fps. Scroll and selection bypass the limit.
-  if (layout && time - lastDraw < 1000/30 - 1) {
+  // Only throttle ambient drift while the carousel is settled.
+  const elapsed = time - lastDraw;
+  if (layout && rotation === layout.target && elapsed < 1000/30 - 1) {
     requestDraw();
     return;
   }
   lastDraw = time;
   layout ??= measure();
-  const {w, h, mobile, toRack, toWall, activeStage} = layout;
+  const {w, h, mobile, toRack, toWall, activeStage, target} = layout;
+  if (motion.matches || !toRack || toWall === 1 || Math.abs(target - rotation) < .001) {
+    rotation = target;
+  } else {
+    rotation = mix(rotation, target, 1 - Math.exp(-Math.min(elapsed, 50) / 95));
+  }
+  selectRecord(Math.round(rotation));
   if (!activeStage) return;
   const count = releases.length;
   currentX = mix(currentX,pointerX,.12);
   currentY = mix(currentY,pointerY,.12);
   const idle = motion.matches ? 0 : time/1000;
   for (let i=0; i<count; i++) {
-    const slot = (i-selected+count)%count;
-    const [sx,sy,ss,tilt] = scatter[slot];
-    const front = slot === 0;
-    const phase = slot*2.39;
+    const [sx,sy,ss,tilt] = scatter[i];
+    const front = i === 0;
+    const phase = i*2.39;
     const drift = motion.matches ? 0 : Math.sin(idle*.50+phase);
     const startX = mobile && front ? .45 : sx;
     const startY = mobile ? (front ? .59 : .34 + sy*.46) : sy;
     const startSize = mobile ? (front ? .39 : ss*1.25)*w : Math.min(ss*w,ss*h*1.8);
-    const angle = slot*Math.PI*2/count + (motion.matches ? 0 : .22*Math.sin(idle*.22));
+    // Spread the front pair apart before their stacking order switches.
+    const phaseAngle = (i - rotation) * Math.PI * 2 / count;
+    const angle = phaseAngle + .65 * Math.sin(phaseAngle) * Math.max(0, Math.cos(phaseAngle));
     const depth = (1+Math.cos(angle))/2;
+    const focus = smooth(1 - Math.abs(i - rotation));
     const ringX = mobile ? .49 : .70;
     const ringY = mobile ? .30 : .50;
     const rackX = (ringX + Math.sin(angle)*(mobile?.33:.19))*w;
     const rackY = (ringY + (depth-.5)*(mobile?.10:.16))*h;
-    const rackSize = Math.min(w*(mobile?.25:.14),h*.29)*(.64+.46*depth);
-    const col = slot%3, row = Math.floor(slot/3);
+    const rackSize = Math.min(w*(mobile?.25:.14),h*(mobile?.17:.29))*(.64+.38*depth+.18*focus);
+    const col = i%3, row = Math.floor(i/3);
     const tile = Math.min(w*(mobile?.245:.125),h*(mobile?.099:.19));
     const wallX = (mobile?.49:.29)*w + ((col-1)*1.16+(row-1.5)*.30)*tile;
     const wallY = (mobile?.34:.51)*h + ((row-1.5)*.99-(col-1)*.29)*tile;
@@ -183,7 +209,8 @@ function draw(time) {
     const rx = mix(mix(front?9:tilt*.3,-8,toRack),30,toWall);
     const {sleeve,disc} = releases[i];
     sleeve.style.transform = `translate3d(${x-120}px,${y-120}px,0) perspective(1000px) rotateZ(${rz}deg) rotateY(${ry}deg) rotateX(${rx}deg) scale(${size/240})`;
-    const pull = mix(mix(front?52:18,front?30:4,toRack),8,toWall);
+    sleeve.style.zIndex = Math.round(depth * 1000);
+    const pull = mix(mix(front?52:18,4+26*focus,toRack),8,toWall);
     const spin = front ? idle*5 : 0;
     disc.style.transform = `translateX(${pull}%) rotate(${(spin+toRack*75+toWall*90)%360}deg)`;
   }
@@ -210,4 +237,7 @@ new IntersectionObserver(([entry]) => {
   heroPassed = entry.boundingClientRect.bottom < 1;
   follower.hidden = !heroPassed || !picks.length;
 }).observe(chapters[0]);
-loadPicks().catch(() => { statusLine.textContent = 'For You is currently unavailable.'; });
+loadPicks().catch(() => {
+  rack.style.setProperty('--steps', 0);
+  statusLine.textContent = 'For You is currently unavailable.';
+});

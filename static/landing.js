@@ -69,7 +69,7 @@ if (matchMedia('(any-hover: hover) and (any-pointer: fine) and (prefers-reduced-
   const layer = document.querySelector('.water');
   const [water] = Ripples.init(layer, {
     imageUrl: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2" fill="#808080"/></svg>'),
-    interactive: 'hover', dropRadius: 16, damping: .87, specular: .35, dpr: .5,
+    interactive: 'hover', dropRadius: 10, damping: .83, specular: .22, dpr: .5,
   });
   if (water?.supported) {
     document.addEventListener('pointermove', event => {
