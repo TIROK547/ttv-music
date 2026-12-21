@@ -85,22 +85,22 @@
   </main>
   <a class="following glass" href="/listen#explore" hidden><span class="pressing" aria-hidden="true"><i></i></span><span class="following-text"></span><span aria-hidden="true">↗</span></a>
   <footer id="tour-start">
-    <a class="brand" href="#tour-top">{{WORDMARK}}</a>
+    <a class="brand" href="#tour-top" aria-label="Back to top">
+      <svg viewBox="0 0 64 64" fill="currentColor" aria-hidden="true"><use href="/static/icon.svg?v={{V}}#note"/></svg>
+    </a>
     <nav aria-label="Player shortcuts">
       <a href="/listen#library">Library</a>
       <a href="/listen#explore">For You</a>
       <a href="/listen#explore/~channels">Discover</a>
       <a href="/listen#explore/~playlists">Playlists</a>
+      <a href="/privacy">Privacy policy</a>
+      <a href="#tour-top">Back to top ↑</a>
     </nav>
     <a class="footer-record" href="/listen">
       <span class="sleeve" aria-hidden="true"><i class="vinyl-disc"></i><i class="jacket-print"></i></span>
       <span class="record-caption"><strong>Open player</strong><span></span></span>
       <span aria-hidden="true">↗</span>
     </a>
-    <div class="footer-links">
-      <a href="/privacy">Privacy policy</a>
-      <a href="#tour-top">Back to top ↑</a>
-    </div>
   </footer>
   <script defer src="/static/feed.js?v={{V}}"></script>
   <script defer src="/static/landing-records.js?v={{V}}"></script>

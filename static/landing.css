@@ -128,7 +128,7 @@ h2 { font-size: clamp(3.2rem,6.6vw,8.5rem); }
 /* Continue the record sleeves into the player tour. */
 .showcase, footer { position: relative; padding-inline: var(--margin); }
 .showcase {
-  padding-block: clamp(48px,5vw,100px) clamp(60px,7vw,125px);
+  padding-block: clamp(48px,5vw,100px) 2rem;
   background: linear-gradient(var(--paper), transparent 32%);
 }
 .choices { margin-top: clamp(36px,5vw,80px); border-bottom: 1px solid #211b2c38; }
@@ -173,16 +173,21 @@ h2 { font-size: clamp(3.2rem,6.6vw,8.5rem); }
 .following-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .following[hidden], .following.in-tour { display: none; }
 footer {
-  display: grid; align-items: center; grid-template-columns: 1.25fr .7fr 1fr;
-  gap: clamp(36px,5vw,96px); padding-bottom: max(1.5rem,env(safe-area-inset-bottom));
+  display: grid; align-items: center; grid-template-columns: auto 1fr minmax(0, 240px);
+  gap: clamp(24px, 5vw, 88px); padding-bottom: max(12px, env(safe-area-inset-bottom));
 }
-footer .brand { justify-self: start; }
-footer .brand .wordmark { width: min(30vw, 500px); }
-footer nav { display: grid; justify-items: start; gap: 0; }
-footer nav a { font-size: clamp(1.2rem,1.8vw,2rem); letter-spacing: -.04em; line-height: 1.65; }
+footer .brand svg { width: clamp(104px, 12vw, 168px); aspect-ratio: 1; }
+footer nav {
+  display: grid; grid-template-rows: repeat(2, auto); grid-auto-flow: column;
+  justify-content: start; gap: 0 clamp(20px, 3vw, 60px);
+}
+footer nav a {
+  display: flex; align-items: center; min-height: 44px;
+  font-size: clamp(1rem, 1.35vw, 1.35rem); letter-spacing: -.025em;
+}
 .footer-record {
   display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center;
-  gap: 1.25rem 1rem; width: min(100%, 340px); justify-self: end;
+  gap: .75rem 1rem; width: min(100%, 240px); justify-self: end;
 }
 .footer-record .sleeve { width: 58%; grid-column: 1 / -1; margin: auto; transform: translateX(-24%) rotate(-8deg); }
 .footer-record .jacket-print { box-shadow: 0 5px 12px #29203835, inset 0 0 0 1px #ffffff40; }
@@ -193,11 +198,10 @@ footer nav a { font-size: clamp(1.2rem,1.8vw,2rem); letter-spacing: -.04em; line
 .record-caption strong { font-size: 1.2rem; letter-spacing: -.03em; }
 .record-caption span { color: #4c4652; }
 .footer-record > span:last-child { font-size: 1.6rem; }
-.footer-links {
-  grid-column: 1 / -1; display: flex; justify-content: space-between;
-  border-top: 1px solid #211b2c38; padding-top: 1rem;
+@media (max-width: 980px) {
+  footer { grid-template-columns: auto 1fr minmax(0, 185px); gap: 4vw; }
+  footer nav { grid-template-rows: repeat(3, auto); }
 }
-.footer-links a { padding-block: .5rem; }
 @media (max-width: 700px) and (hover: hover) {
   .preview { width: min(88vw, 61svh); }
 }
@@ -221,17 +225,23 @@ footer nav a { font-size: clamp(1.2rem,1.8vw,2rem); letter-spacing: -.04em; line
   .singles { margin-top: .8rem; }
   .library-copy { margin: 0; align-self: end; padding-bottom: 44px; }
   .library-copy p { margin: .85rem 0 1rem; }
-  .showcase { padding-block: 60px 72px; }
+  .showcase { padding-block: 60px 24px; }
   .showcase h2 { font-size: clamp(2.7rem,10vw,4rem); }
   .choices button { font-size: clamp(1.6rem,6.6vw,2.1rem); padding-block: .7em; }
-  footer { grid-template-columns: 1fr 1.4fr; gap: 2rem 1rem; }
-  footer .brand { grid-column: 1 / -1; }
-  footer .brand .wordmark { width: min(60vw, 270px); }
-  footer nav a { line-height: 2.15; }
+  footer { grid-template-columns: auto 1fr minmax(0, 26vw); gap: 3vw; }
+  footer .brand svg { width: 15vw; }
+  footer nav { column-gap: 3vw; }
+  footer nav a { min-height: 38px; font-size: clamp(.8rem, 3.6vw, 1rem); }
   .footer-record { column-gap: .35rem; }
   .record-caption strong { font-size: 1rem; }
   .record-caption span { font-size: .85rem; }
   .choices button,.singles button { min-height: 44px; }
+}
+@media (max-width: 370px) {
+  footer { gap: 2vw; }
+  footer nav { column-gap: 8px; }
+  .footer-record > span:last-child { display: none; }
+  .record-caption { grid-column: 1 / -1; }
 }
 @media (max-width: 700px) and (max-height: 560px) {
   .catalog-copy h2 { font-size: 2.2rem; }
