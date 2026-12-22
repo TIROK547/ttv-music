@@ -1,5 +1,6 @@
 const scene = document.querySelector('.scene');
 const stage = document.querySelector('.stage');
+const headline = document.querySelector('.hero h1');
 const rack = document.querySelector('.picks');
 const singles = document.querySelector('.singles');
 const follower = document.querySelector('.following');
@@ -153,7 +154,8 @@ let layout;
 let lastDraw = 0;
 
 function measure() {
-  const w = stage.clientWidth, h = stage.clientHeight, mobile = w <= 700;
+  const w = stage.clientWidth, h = stage.clientHeight;
+  const mobile = w <= 700 && !(w > h && h <= 480);
   const first = chapters[0].getBoundingClientRect();
   const second = chapters[1].getBoundingClientRect();
   const third = chapters[2].getBoundingClientRect();
@@ -166,7 +168,10 @@ function measure() {
   const stop = Math.floor(progress);
   const target = stop + blend((progress - stop - .12) / .76);
   const activeStage = first.top < h && third.bottom > 0;
-  return {w, h, mobile, toRack, toWall, activeStage, target};
+  // Compress the scatter below the title when Safari's toolbars shorten the stage.
+  const titleEnd = mobile ? headline.getBoundingClientRect().bottom - first.top : 0;
+  const inset = mobile ? Math.max(0, titleEnd + 12 - .32 * h) : 0;
+  return {w, h, mobile, inset, toRack, toWall, activeStage, target};
 }
 
 function draw(time) {
@@ -180,7 +185,7 @@ function draw(time) {
   }
   lastDraw = time;
   layout ??= measure();
-  const {w, h, mobile, toRack, toWall, activeStage, target} = layout;
+  const {w, h, mobile, inset, toRack, toWall, activeStage, target} = layout;
   if (motion.matches || !toRack || toWall === 1 || Math.abs(target - rotation) < .001) {
     rotation = target;
   } else {
@@ -203,7 +208,7 @@ function draw(time) {
     const drift = motion.matches ? 0 : Math.sin(idle*.50+phase);
     const startX = mobile && front ? .45 : sx;
     const startY = mobile ? (front ? .59 : .34 + sy*.46) : sy;
-    const startSize = mobile ? (front ? .39 : ss*1.25)*w : Math.min(ss*w,ss*h*1.8);
+    const startSize = mobile ? Math.min((front ? .39 : ss*1.25)*w, (h-inset)*.52) : Math.min(ss*w,ss*h*1.8);
     // Spread the front pair apart before their stacking order switches.
     const phaseAngle = (i - recordPosition) * Math.PI * 2 / count;
     const angle = phaseAngle + .65 * Math.sin(phaseAngle) * Math.max(0, Math.cos(phaseAngle));
@@ -219,7 +224,8 @@ function draw(time) {
     const wallX = (mobile?.49:.29)*w + ((col-1)*1.16+(row-1.5)*.30)*tile;
     const wallY = (mobile?.34:.51)*h + ((row-1.5)*.99-(col-1)*.29)*tile;
     const x = mix(mix(startX*w + drift*5 + currentX*(front?7:13),rackX,toRack),wallX,toWall);
-    const y = mix(mix(startY*h + drift*6 + currentY*9,rackY,toRack),wallY,toWall);
+    const scatterY = startY*h + inset * clamp((.88-startY)/.56);
+    const y = mix(mix(scatterY + drift*6 + currentY*9,rackY,toRack),wallY,toWall);
     const size = mix(mix(startSize,rackSize,toRack),tile,toWall);
     const rz = mix(mix(tilt+drift*2,Math.sin(angle)*9,toRack),-14,toWall);
     const ry = mix(mix(front?-15:tilt,Math.sin(angle)*70,toRack),-9,toWall);
@@ -239,7 +245,7 @@ function schedule() {
   requestDraw();
 }
 const resizeObserver = new ResizeObserver(schedule);
-for (const el of [stage, ...chapters]) resizeObserver.observe(el);
+for (const el of [stage, headline, ...chapters]) resizeObserver.observe(el);
 stage.parentElement.addEventListener('pointermove', e => {
   if (motion.matches || e.pointerType !== 'mouse') return;
   pointerX = (e.clientX/innerWidth-.5)*2;
@@ -248,6 +254,8 @@ stage.parentElement.addEventListener('pointermove', e => {
 stage.parentElement.addEventListener('pointerleave', () => {pointerX = pointerY = 0;});
 addEventListener('scroll',schedule,{passive:true});
 addEventListener('resize',schedule);
+addEventListener('pageshow',schedule);
+window.visualViewport?.addEventListener('resize', schedule);
 motion.addEventListener('change',()=>{pointerX=pointerY=currentX=currentY=0;schedule();});
 document.addEventListener('visibilitychange',schedule);
 new IntersectionObserver(([entry]) => {

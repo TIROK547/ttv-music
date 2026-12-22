@@ -534,7 +534,6 @@ function deck(t) {
   const trackChanged = currentTrack?.id !== t.id;
   const creditsChanged = currentTrack?.title !== t.title || currentTrack?.artist !== t.artist;
   currentTrack = t;
-  document.body.classList.toggle("shared-is-current", t.id === sharedKey);
   const artist = t.artist || "Unknown artist";
   document.body.classList.add("has-track");
   $("#ttl").textContent = $("#dock-title").textContent = t.title;
@@ -878,7 +877,6 @@ async function toggleFav(id) {
     if (!$("#page-explore").hidden && playlistFilters.get(visibleId)?.favOnly) renderExplore();
   }
   favUI();
-  if (id === sharedKey) renderSharedTrack();
   toast(liked ? "Liked" : "Like removed");
 }
 function favUI() {
@@ -985,6 +983,7 @@ A.forEach((a) => {
       if (a === au && !deviceSync?.remote()) f(...x);
     }; // only the active element drives the UI
   a.onplay = g(() => {
+    updateSharedNext();
     document.body.classList.add("playing");
     $("#pp").innerHTML = ic("pause");
     $("#pp").setAttribute("aria-label", "Pause");
@@ -993,6 +992,8 @@ A.forEach((a) => {
     if (!a.paused) return;
     finishFade();
     stopListening(a);
+    if (!account) shareBus?.postMessage({ type: "paused", tab: tabId });
+    updateSharedNext();
     document.body.classList.remove("playing");
     $("#pp").innerHTML = ic("play");
     $("#pp").setAttribute("aria-label", "Play");
@@ -2044,6 +2045,7 @@ const channelName = (id) => channels.get(id) || channelIdentity(channelInfo.get(
 function updateChannelLinks() {
   $("#channel-rail").innerHTML = [...follows.keys()].filter((id) => channels.has(id)).map((id) =>
     `<li><a href="#explore/${id}">${ic("telegram")}<span>${esc(channelName(id))}</span></a></li>`).join("");
+  $(".channel-rail").hidden = !$("#channel-rail").childElementCount;
   const archived = [...channelInfo.values()].filter((channel) => channel.archive);
   $("#archive-empty").hidden = !!archived.length;
   $("#archive-links").innerHTML = archived.map(({ id }) =>
@@ -2232,9 +2234,8 @@ async function load(poll = false, force = false) {
       if (cur === null) {
         const last = account ? null : LS.get("last", null);
         const key = typeof last === "number" ? legacyChannel + ":" + last : last;
-        const shared = playable(sharedKey);
-        const t = shared || playable(key);
-        if (t && (shared || fromCache || activeChannels().includes(t.channel))) {
+        const t = playable(key);
+        if (t && (fromCache || activeChannels().includes(t.channel))) {
           cur = t.id;
           deck(t);
         }
@@ -2326,14 +2327,17 @@ trackMenu.onclick = (event) => {
   if (event.target === trackMenu || event.target.closest("a")) trackMenu.close();
 };
 $("#queue-next").onclick = () => {
-  if (deviceSync.queue(menuTrack.id)) return trackMenu.close();
-  queuedNext = queuedNext === menuTrack.id ? null : menuTrack.id;
   trackMenu.close();
+  queueTrack(menuTrack.id);
+};
+function queueTrack(id) {
+  if (deviceSync.queue(id)) return;
+  queuedNext = queuedNext === id ? null : id;
   renderNext();
   deviceSync.publish();
   if (cur !== null) preload();
-  toast(queuedNext ? "Playing next: " + menuTrack.title : "Removed from next");
-};
+  toast(queuedNext ? "Playing next: " + byId(id).title : "Removed from next");
+}
 $("#track-share").onclick = () => {
   trackMenu.close();
   openShare(menuTrack);
@@ -2453,20 +2457,32 @@ const trackHref = (id) => `/?track=${encodeURIComponent(id)}`;
 const qr = $("#share-qr");
 const qrDownload = $("#download-qr");
 
+const sharedNotice = $("#shared-track");
+let dismissed = false, sharedTimer, sharedSwipe;
+
+function dismissShared() {
+  dismissed = true;
+  clearTimeout(sharedTimer);
+  sharedNotice.hidden = true;
+}
+
 function renderSharedTrack() {
-  $("#shared-track").hidden = sharedKey === null;
-  if (sharedKey === null) return;
+  if (sharedKey === null || dismissed) return;
   const track = playable(sharedKey);
+  if (!track && !loadError && lastTrackList === undefined) return;
+  if (sharedNotice.hidden && track && !account) shareBus?.postMessage({ type: "check", track: sharedKey });
+  sharedNotice.hidden = false;
+  sharedTimer ??= setTimeout(dismissShared, 5000);
   $("#shared-title").textContent = track?.title || "";
   const channel = sharedKey.split(":")[0];
   const message = loadError || missingChannels.includes(channel)
     ? "Could not load the shared track. Try again."
-    : lastTrackList === undefined ? "Loading…" : byId(sharedKey) ? "This track is blacklisted." : "This shared track is unavailable.";
+    : byId(sharedKey) ? "This track is blacklisted." : "This shared track is unavailable.";
   $("#shared-details").textContent = track
     ? [track.artist, channelIdentity(channelInfo.get(channel) || { id: channel }), track.ready === false ? "Audio pending" : ""].filter(Boolean).join(" · ")
     : message;
   $(".shared-actions").hidden = !track;
-  if (track) updateLikeButton($("#shared-like"), track, favs.has(track.id));
+  updateSharedNext();
 }
 
 function openShare(track) {
@@ -2491,9 +2507,56 @@ qr.onerror = () => {
   $("#qr-status").textContent = "QR code unavailable. You can still copy the link.";
 };
 $("#copy-share").onclick = () => copyLink($("#share-link"), $("#share-status"));
-$("#shared-play").onclick = () => play(sharedKey);
-$("#shared-like").onclick = () => toggleFav(sharedKey);
-$("#shared-menu").onclick = (event) => openTrackMenu(byId(sharedKey), event.currentTarget);
+// A shared link often opens in a fresh tab. Guests have no device sync.
+const shareBus = "BroadcastChannel" in window ? new BroadcastChannel("music-share") : null;
+const tabId = Math.random().toString(36).slice(2);
+let playingTab;
+function updateSharedNext() {
+  if (sharedNotice.hidden) return;
+  $("#shared-next").hidden = !(remoteState?.playing ?? !au.paused) && !playingTab;
+}
+if (shareBus) shareBus.onmessage = ({ data }) => {
+  if (account) return;
+  if (data.type === "check" && !au.paused && playable(data.track)) {
+    shareBus.postMessage({ type: "playing", tab: tabId, track: data.track });
+  } else if (data.type === "paused" && playingTab === data.tab) {
+    playingTab = null;
+    updateSharedNext();
+  } else if (data.type === "playing" && sharedKey === data.track && !dismissed) {
+    playingTab = data.tab;
+    updateSharedNext();
+  } else if (data.tab === tabId && !au.paused && playable(data.track)) {
+    if (data.type === "next" && queuedNext !== data.track) queueTrack(data.track);
+    if (data.type === "pause") au.pause();
+  }
+};
+$("#shared-close").onclick = dismissShared;
+$("#shared-play").onclick = () => {
+  if (playingTab) shareBus.postMessage({ type: "pause", tab: playingTab, track: sharedKey });
+  dismissShared();
+  play(sharedKey);
+};
+$("#shared-next").onclick = () => {
+  if (!account && au.paused && playingTab) {
+    shareBus.postMessage({ type: "next", tab: playingTab, track: sharedKey });
+  } else if ((remoteState ? remoteState.next : queuedNext) !== sharedKey) {
+    queueTrack(sharedKey);
+  }
+  dismissShared();
+};
+sharedNotice.onpointerdown = e => {
+  if (e.pointerType === "touch" && e.isPrimary) sharedSwipe = { id: e.pointerId, x: e.clientX, y: e.clientY };
+};
+sharedNotice.onpointercancel = () => { sharedSwipe = null; };
+sharedNotice.onpointerup = e => {
+  if (sharedSwipe?.id !== e.pointerId) return;
+  const dx = Math.abs(e.clientX - sharedSwipe.x), dy = Math.abs(e.clientY - sharedSwipe.y);
+  sharedSwipe = null;
+  if (dx >= 48 && dx > dy * 1.3) {
+    suppressSwipeClick = true;
+    dismissShared();
+  }
+};
 $("#share-dialog").onclick = (event) => {
   if (event.target === $("#share-dialog")) $("#share-dialog").close();
 };
@@ -2532,7 +2595,7 @@ function clearPlayer() {
     img.removeAttribute("src");
     img.hidden = true;
   }
-  document.body.classList.remove("has-track", "shared-is-current");
+  document.body.classList.remove("has-track");
   $("#ttl").textContent = $("#dock-title").textContent = "Nothing playing";
   $("#art").textContent = "Choose a track from the library.";
   $("#dock-artist").textContent = $("#src").textContent = "";
@@ -2741,11 +2804,11 @@ const mobileNavigation = matchMedia("(max-width: 700px), (pointer: coarse) and (
 mobileNavigation.addEventListener("change", closeNav);
 const destinations = ["home", "library", "explore", "explore/~channels"];
 const pageRoute = () => location.hash.slice(1) || (sharedKey ? "library" : "home");
-let swipeDirection = 0;
+let visibleRoute = pageRoute();
 const pageMain = $("main");
 let pageSwipe;
 pageMain.addEventListener("pointerdown", (event) => {
-  pageSwipe = null;
+  if (pageSwipe) resetDrag();
   if (!mobileNavigation.matches || event.pointerType !== "touch" || !event.isPrimary
       || navExpanded() || event.target.closest("input, select, textarea, [contenteditable], #home-library")
       || event.clientX <= 22 || event.clientX >= innerWidth - 22) return;
@@ -2753,19 +2816,31 @@ pageMain.addEventListener("pointerdown", (event) => {
   const index = destinations.indexOf(route);
   if (index >= 0) pageSwipe = { index, route, id: event.pointerId, x: event.clientX, y: event.clientY };
 });
-pageMain.addEventListener("pointercancel", () => { pageSwipe = null; });
+function resetDrag() {
+  pageSwipe = null;
+  const offset = pageMain.style.transform;
+  pageMain.style.transform = "";
+  if (offset && !REDUCED) pageMain.animate({ transform: [offset, "none"] }, { duration: 160, easing: "ease-out" });
+}
+pageMain.addEventListener("pointermove", event => {
+  if (REDUCED || pageSwipe?.id !== event.pointerId) return;
+  const dx = event.clientX - pageSwipe.x;
+  if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(event.clientY - pageSwipe.y) * 1.35) return;
+  const travel = destinations[pageSwipe.index - Math.sign(dx)] ? .42 : .1;
+  pageMain.style.transform = `translate3d(${dx * travel}px,0,0)`;
+});
+pageMain.addEventListener("pointercancel", resetDrag);
 pageMain.addEventListener("pointerup", (event) => {
   if (pageSwipe?.id !== event.pointerId) return;
   const { index, route, x, y } = pageSwipe;
   pageSwipe = null;
-  if (route !== pageRoute()) return;
+  if (route !== pageRoute()) return resetDrag();
   const dx = event.clientX - x, dy = event.clientY - y;
-  if (Math.abs(dx) < 52 || Math.abs(dx) <= Math.abs(dy) * 1.35) return;
+  if (Math.abs(dx) < 52 || Math.abs(dx) <= Math.abs(dy) * 1.35) return resetDrag();
   suppressSwipeClick = true;
   const direction = dx < 0 ? 1 : -1;
   const target = destinations[index + direction];
-  if (!target) return;
-  swipeDirection = direction;
+  if (!target) return resetDrag();
   location.hash = target;
 });
 
@@ -2785,6 +2860,9 @@ pageMain.addEventListener("click", (event) => {
 });
 
 function showPage(focus = false) {
+  pageMain.style.transform = "";
+  pageSwipe = null;
+  visibleRoute = pageRoute();
   const route = pageRoute();
   const requested = route.split(/[/?]/, 1)[0];
   const page = requested === "account" ? "profile"
@@ -2813,14 +2891,26 @@ function showPage(focus = false) {
     closeNav();
     window.scrollTo(0, returnY);
     $(`#${page}-title`).focus({ preventScroll: true });
-    if (swipeDirection && !REDUCED) {
-      $(`#page-${page}`).animate({ translate: [`${swipeDirection * 24}px 0`, "0 0"] },
-        { duration: 180, easing: "ease-out" });
-    }
-    swipeDirection = 0;
   }
 }
-addEventListener("hashchange", () => showPage(true));
+addEventListener("hashchange", () => {
+  const from = destinations.indexOf(visibleRoute), to = destinations.indexOf(pageRoute());
+  const direction = from < 0 || to < 0 ? 0 : Math.sign(to - from);
+  closeNav();
+  if (REDUCED) return showPage(true);
+  if (direction && mobileNavigation.matches && document.startViewTransition && !document.querySelector("dialog[open]")) {
+    // Continue from the dragged position so the two snapshots meet at the edge.
+    const dragged = pageMain.style.transform ? pageMain.getBoundingClientRect().left - pageMain.offsetLeft : 0;
+    document.documentElement.style.setProperty("--slide", (direction * innerWidth + dragged) + "px");
+    document.startViewTransition(() => showPage(true));
+    return;
+  }
+  showPage(true);
+  pageMain.animate([
+    { transform: direction ? `translateX(${direction * 36}px)` : "translateY(10px)", opacity: .45 },
+    { transform: "none", opacity: 1 }
+  ], { duration: 260, easing: "cubic-bezier(.22,.7,.25,1)" });
+});
 $("#retry").onclick = () => load();
 $("#home-retry").onclick = () => load();
 

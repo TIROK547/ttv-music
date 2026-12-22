@@ -30,6 +30,18 @@
   </head>
   <body>
     <canvas id="bg" aria-hidden="true"></canvas>
+    <section id="shared-track" aria-labelledby="shared-label" hidden>
+      <button type="button" class="ib" id="shared-close" aria-label="Dismiss shared track"><span data-ic="close"></span></button>
+      <div role="status" aria-atomic="true">
+        <h2 id="shared-label">Shared track</h2>
+        <strong id="shared-title" dir="auto"></strong>
+        <p id="shared-details" dir="auto"></p>
+      </div>
+      <div class="shared-actions" hidden>
+        <button type="button" class="btn primary" id="shared-play"><span data-ic="play"></span>Play</button>
+        <button type="button" class="btn" id="shared-next">Play Next</button>
+      </div>
+    </section>
     <div class="shell">
       <aside class="sidebar" aria-label="Sidebar">
         <a class="brand" href="#home">{{WORDMARK}}</a>
@@ -38,10 +50,12 @@
         </button>
         <nav class="navigation" id="main-nav" aria-label="Main">
           <a href="#home" aria-current="page"><span data-ic="home"></span>Home</a>
-          <a href="#library"><span data-ic="library"></span>Library</a>
           <a href="#explore"><span data-ic="spark"></span>For You</a>
           <a href="#explore/~channels"><span data-ic="explore"></span>Discover</a>
+          <hr>
+          <a href="#library"><span data-ic="library"></span>Library</a>
           <a href="#explore/~playlists"><span data-ic="playlist"></span>Playlists</a>
+          <hr>
           <a href="#profile"><span data-ic="profile"></span>Profile</a>
           <a href="#notifications" id="notifications-nav" hidden><span data-ic="bell"></span>Notifications<span id="notifications-badge" hidden></span></a>
           <a href="#settings"><span data-ic="settings"></span>Settings</a>
@@ -98,14 +112,6 @@
 
         <div class="library-page" id="page-library" hidden>
           <section class="library" aria-labelledby="library-title">
-            <section id="shared-track" aria-labelledby="shared-label" hidden>
-              <div><h2 id="shared-label">Shared track</h2><strong id="shared-title"></strong><p id="shared-details" role="status"></p></div>
-              <div class="shared-actions" hidden>
-                <button type="button" class="btn" id="shared-play"><span data-ic="play"></span>Play track</button>
-                <button type="button" class="btn track-like" id="shared-like" aria-label="Like" aria-pressed="false"><span data-ic="heart"></span></button>
-                <button type="button" class="ib" id="shared-menu" aria-label="More actions for shared track" aria-haspopup="dialog" aria-controls="track-menu"><span data-ic="more"></span></button>
-              </div>
-            </section>
             <header class="page-head">
               <div>
                 <h1 id="library-title" tabindex="-1">Library</h1>

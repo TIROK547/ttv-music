@@ -12,6 +12,8 @@
   color: var(--ink);
   background: var(--paper);
   font-family: Vazirmatn, Arial, sans-serif;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
   scroll-behavior: smooth;
   scroll-padding-top: 6rem;
 }
@@ -28,9 +30,10 @@ a:focus-visible, button:focus-visible { outline: 3px solid #6746cb; outline-offs
               inset 3px 0 5px #fff9, inset -3px 0 5px #fff9,
               0 1px 2px #19122514, 0 8px 26px #20163112;
 }
-@supports (backdrop-filter: blur(1px)) {
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
   .glass {
     background: linear-gradient(165deg, #ffffffb3, #fff6 35%, #f6f3ff52 70%, #ffffffa6);
+    -webkit-backdrop-filter: blur(11px) saturate(170%);
     backdrop-filter: blur(11px) saturate(170%);
   }
 }
@@ -38,6 +41,8 @@ a:focus-visible, button:focus-visible { outline: 3px solid #6746cb; outline-offs
   content: ""; position: absolute; inset: 0; pointer-events: none;
   border-radius: inherit; padding: 2px;
   background: linear-gradient(155deg, white, transparent 25% 60%, white 82%, #fff2);
+  -webkit-mask: linear-gradient(black 0 0) content-box, linear-gradient(black 0 0);
+  -webkit-mask-composite: xor;
   mask: linear-gradient(black 0 0) content-box, linear-gradient(black 0 0);
   mask-composite: exclude;
 }
@@ -91,7 +96,7 @@ body {
 }
 .lead-caption { max-width: 43%; display: grid; line-height: 1.05; gap: 5px; }
 .caption-title { letter-spacing: -.04em; font-weight: 570; font-size: clamp(1.25rem,2.1vw,2.5rem); overflow-wrap: anywhere; }
-.caption-artist { font-size: .9rem; }
+.caption-artist { overflow-wrap: anywhere; font-size: .9rem; }
 .hero-notes { max-width: 19em; font-size: 1.05rem; line-height: 1.2; }
 .hero-notes a,.chosen-link { display: inline-block; margin-top: .9rem; }
 .hero-notes a,.chosen-link,.library-copy a { text-decoration: underline; text-underline-offset: .22em; }
@@ -193,7 +198,7 @@ footer nav a {
 .footer-record .jacket-print { box-shadow: 0 5px 12px #29203835, inset 0 0 0 1px #ffffff40; }
 .footer-record .vinyl-disc { transform: translateX(50%); }
 .footer-record:hover .vinyl-disc, .footer-record:focus-visible .vinyl-disc { transform: translateX(72%) rotate(70deg); }
-.record-caption { display: grid; line-height: 1.35; }
+.record-caption { min-width: 0; display: grid; line-height: 1.35; }
 .record-caption > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .record-caption strong { font-size: 1.2rem; letter-spacing: -.03em; }
 .record-caption span { color: #4c4652; }
@@ -237,13 +242,24 @@ footer nav a {
   .record-caption span { font-size: .85rem; }
   .choices button,.singles button { min-height: 44px; }
 }
+/* Short landscape screens need room below the fixed header. */
+@media (orientation: landscape) and (max-height: 480px) {
+  .mast { top: 8px; }
+  .catalog-copy { width: 40%; justify-content: center; padding-block: 66px 8px; }
+  .catalog-copy h2 { font-size: 2.2rem; }
+  .singles, .chosen-link { margin-top: .35rem; }
+  .singles button { min-height: 44px; padding-block: .3em; font-size: 1rem; }
+  .hero h1 { display: flex; font-size: 8vw; }
+  .hero { padding-top: 78px; }
+}
 @media (max-width: 370px) {
+  .mast .pill { font-size: .9rem; gap: .75em; }
   footer { gap: 2vw; }
   footer nav { column-gap: 8px; }
   .footer-record > span:last-child { display: none; }
   .record-caption { grid-column: 1 / -1; }
 }
-@media (max-width: 700px) and (max-height: 560px) {
+@media (orientation: portrait) and (max-width: 700px) and (max-height: 560px) {
   .catalog-copy h2 { font-size: 2.2rem; }
   .singles, .chosen-link { margin-top: .35rem; }
   .catalog-copy { padding-bottom: 65px; }
@@ -252,4 +268,16 @@ footer nav a {
   :root { scroll-behavior: auto; }
   .choices .preview, .choices .preview img, .sleeve .vinyl-disc, .choices .arrow { transition: none; }
   .water { display: none; }
+}
+
+
+/* Keep the stage and its negative offset equal on older mobile Safari. */
+@supports not (height: 100svh) {
+  .stage { height: 100vh; }
+  .chapter { min-height: max(620px, 100vh); }
+  .hero { margin-top: -100vh; padding-block: 110px 5vh; }
+  .chapter.picks { min-height: calc(100vh + var(--steps, 2) * 90vh); }
+  .catalog-copy { min-height: 100vh; }
+  .preview { width: min(43vw, 82vh, 760px); }
+  @media (hover: none) { .preview { width: 100%; } }
 }

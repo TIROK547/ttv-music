@@ -130,6 +130,7 @@ deviceSync = (() => {
   }
 
   function showPlaying(playing, buffering = false) {
+    updateSharedNext();
     document.body.classList.toggle("playing", playing);
     $("#pp").classList.toggle("buf", buffering);
     $("#pp").innerHTML = ic(playing ? "pause" : "play");
