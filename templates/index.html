@@ -32,6 +32,7 @@
     <canvas id="bg" aria-hidden="true"></canvas>
     <section id="shared-track" aria-labelledby="shared-label" hidden>
       <button type="button" class="ib" id="shared-close" aria-label="Dismiss shared track"><span data-ic="close"></span></button>
+      <img id="shared-cover" alt="" hidden>
       <div role="status" aria-atomic="true">
         <h2 id="shared-label">Shared track</h2>
         <strong id="shared-title" dir="auto"></strong>
@@ -456,9 +457,8 @@
             <p id="account-settings-status" role="status"></p>
             <div id="account-settings-content"></div>
           </section>
+          <footer id="foot"><a href="/privacy" target="_blank" rel="noopener">Privacy Policy ↗</a></footer>
         </section>
-
-        <footer id="foot"><a href="/privacy">Privacy Policy</a></footer>
       </main>
     </div>
 
@@ -581,11 +581,12 @@
     </dialog>
     <dialog class="action-dialog" id="guest-account-dialog" aria-labelledby="guest-account-title" aria-describedby="guest-account-description">
       <div class="dialog-head"><h2 id="guest-account-title">Your {{SITE_NAME}} account</h2>
-        <form method="dialog"><button class="btn">Continue as guest</button></form>
+        <form method="dialog"><button class="ib" aria-label="Close"><span data-ic="close"></span></button></form>
       </div>
       <p id="guest-account-description">Sign in to sync your likes, follows and listening history.</p>
       <p id="guest-account-status" role="status"></p>
       <div id="guest-account-content"></div>
+      <form method="dialog"><button class="guest-continue">Continue as guest</button></form>
     </dialog>
     <dialog class="action-dialog" id="channel-invite-dialog" aria-labelledby="channel-invite-title">
       <div class="dialog-head"><h2 id="channel-invite-title">Invite link</h2>
@@ -624,6 +625,6 @@
       <span id="import-message" role="status"></span>
       <button id="cancel-track-wait" class="btn" type="button">Cancel</button>
     </div>
-    <div id="toast" role="status"></div>
+    <div id="toast" role="status"><span></span></div>
   </body>
 </html>

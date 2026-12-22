@@ -2,7 +2,6 @@
 import asyncio
 import json
 import logging
-import os
 import secrets
 import time
 from contextlib import asynccontextmanager, suppress
@@ -14,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from redis.asyncio import Redis
 from redis.exceptions import RedisError, WatchError
 
-from accounts import SITE_URL, database, optional_user
+from accounts import SITE_URL, database, optional_user, site_origins
 
 logger = logging.getLogger(__name__)
 Track = Annotated[str, Field(pattern=r"^[a-z0-9_]{1,64}:[0-9]{1,19}$")]
@@ -253,7 +252,7 @@ async def devices(socket: WebSocket):
     origin = socket.headers.get("origin")
     site = SITE_URL or str(socket.base_url).rstrip("/").replace("ws://", "http://").replace("wss://", "https://")
     listener = socket.query_params.get("listener")
-    allowed = {site, os.getenv("ALTERNATE_SITE_URL", "").rstrip("/")}
+    allowed = site_origins(site)
     if not origin or origin not in allowed or not listener or not socket.app.state.db:
         await socket.close()
         return

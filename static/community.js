@@ -175,10 +175,17 @@ async function loadTop() {
 const channelTitle = (item) => item.title || channelIdentity(item);
 let feedLimit = 12, feedOrder = [], feedFollows;
 
+// Keep each channel and playlist recognisable even without artwork.
+function artworkHue(id) {
+  let hue = 0;
+  for (const char of id) hue = (hue * 31 + char.codePointAt(0)) % 360;
+  return (hue * 137) % 360;
+}
+
 function avatar(item, size = "") {
   const photo = item.avatar ? `${mediaBase}/avatar?channel=${encodeURIComponent(item.id)}&v=${item.avatar}` : "";
   const initial = ([...channelTitle(item).replace(/^@/, "")][0] || "?").toUpperCase();
-  return `<span class="avatar ${size}" aria-hidden="true"><b>${esc(initial)}</b>${photo ? `<img loading="lazy" decoding="async" src="${photo}" alt="" onerror="this.remove()">` : ""}</span>`;
+  return `<span class="avatar ${size}" style="--hue:${artworkHue(item.id)}" aria-hidden="true"><b>${esc(initial)}</b>${photo ? `<img loading="lazy" decoding="async" src="${photo}" alt="" onerror="this.remove()">` : ""}</span>`;
 }
 
 let weeklyPlays, weeklyChecked = 0;
@@ -377,7 +384,7 @@ function playlistLinks(groups) {
       || group.tracks.find(track => !isBlacklisted(track));
     if (art) covers.add(art.id);
     return `<li><a href="#explore/~playlists/${esc(group.id)}">
-      ${art ? thumbnail(art) : ic("playlist")}
+      <span class="mix-art" style="--hue:${artworkHue(group.id)}" aria-hidden="true">${art ? thumbnail(art) : ic("playlist")}</span>
       <span><strong dir="auto">${esc(group.name)}</strong><small>${playlistKinds[group.kind]} · ${group.tracks.length} tracks</small></span>
     </a></li>`;
   }).join("")}</ul>`;
@@ -745,12 +752,13 @@ let guestPromptShown = false;
 function renderGuestAccount() {
   const action = accountMode;
   const modes = [["login", "Sign in"], ["signup", "Create account"]];
-  if (CFG.recovery) modes.push(["forgot", "Forgot password"]);
+  if (action === "forgot") modes[1] = ["forgot", "Reset password"];
   guestAccountContent.innerHTML = `<div class="settings-tabs" aria-label="Account options">${modes
     .map(([mode, label]) => `<button type="button" data-account-mode="${mode}" aria-pressed="${action === mode}">${label}</button>`).join("")}</div>
     <form class="fields" data-account-action="${action}">
       ${usernameField()}
       ${action === "forgot" ? "" : passwordField("Password", "password", action === "signup" ? "new-password" : "current-password")}
+      ${CFG.recovery && action === "login" ? '<button class="forgot-password" type="button" data-account-mode="forgot">Forgot password?</button>' : ""}
       ${action === "signup" ? `${passwordField("Confirm password", "password_confirmation", "new-password")}
         <label>Email (optional)<input type="email" name="email" autocomplete="email"><small>You can add this later in Account settings.</small></label>` : ""}
       ${action !== "forgot" ? `<div class="policy-acceptance">

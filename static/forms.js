@@ -33,7 +33,24 @@ function setStatus(selector, message, error = false) {
 }
 
 const passwordField = (label, name = "password", autocomplete = "current-password") =>
-  `<label>${label}<input type="password" name="${name}" autocomplete="${autocomplete}" required minlength="8" maxlength="128"></label>`;
+  `<div class="password-field">
+    <label>${label}<input type="password" name="${name}" autocomplete="${autocomplete}" required minlength="8" maxlength="128" autocapitalize="none" spellcheck="false"></label>
+    <button class="password-toggle" type="button" aria-label="Show ${label.toLowerCase()}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+        <path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/>
+        <path class="eye-slash" d="M3 3L21 21"/>
+      </svg>
+    </button>
+  </div>`;
+
+document.addEventListener("click", (event) => {
+  const button = event.target.closest(".password-toggle");
+  if (!button) return;
+  const input = button.parentElement.querySelector("input");
+  const reveal = input.type === "password";
+  input.type = reveal ? "text" : "password";
+  button.setAttribute("aria-label", (reveal ? "Hide " : "Show ") + input.labels[0].textContent.trim().toLowerCase());
+});
 const usernameField = (value = "") => `<label>Username<input name="username" value="${esc(value)}" autocomplete="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_]+" autocapitalize="none" spellcheck="false"></label>`;
 const submit = (text) => `<button class="btn primary" type="submit">${text}</button>`;
 

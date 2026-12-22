@@ -209,7 +209,7 @@ const fmt = (s) => {
 let tt;
 const toast = (m, duration = 1400) => {
   const t = $("#toast");
-  t.textContent = m;
+  t.querySelector("span").textContent = m;
   t.classList.add("show");
   clearTimeout(tt);
   tt = setTimeout(() => t.classList.remove("show"), duration);
@@ -534,6 +534,7 @@ function deck(t) {
   const trackChanged = currentTrack?.id !== t.id;
   const creditsChanged = currentTrack?.title !== t.title || currentTrack?.artist !== t.artist;
   currentTrack = t;
+  if (fullPlayer.open) syncScreenLock();
   const artist = t.artist || "Unknown artist";
   document.body.classList.add("has-track");
   $("#ttl").textContent = $("#dock-title").textContent = t.title;
@@ -1148,7 +1149,21 @@ document.addEventListener("visibilitychange", refreshSleepTimer);
 /* ---------- full-screen player ---------- */
 const fullPlayer = $("#full-player");
 const nowPanel = $(".now-panel");
-const panelHome = nowPanel.parentElement;
+// Move one live panel so queue, menus, lyrics and playback stay in sync.
+const compactPanel = matchMedia("(max-width: 993px)");
+function placeNowPanel() {
+  const explore = visibleRoute === "explore" || visibleRoute === "explore/~channels";
+  pageMain.classList.toggle("browse-with-player", explore);
+  if (fullPlayer.open) return;
+  if (compactPanel.matches && (explore || visibleRoute === "library")) {
+    const links = $(explore ? "#page-explore .home-links" : "#page-library .home-links");
+    if (links.nextElementSibling !== nowPanel) links.after(nowPanel);
+  } else {
+    const parent = explore ? pageMain : $("#page-library");
+    if (nowPanel.parentElement !== parent) parent.append(nowPanel);
+  }
+}
+compactPanel.addEventListener("change", placeNowPanel);
 const playerDock = $("#deck");
 new ResizeObserver(() => {
   if (!fullPlayer.open && playerDock.offsetHeight) {
@@ -1381,27 +1396,56 @@ focusButton.onclick = () => {
 };
 lyricsToggle.onchange = refreshLyrics;
 
+// A screen lock belongs to the visible player, including the dialog on iOS
+// where native fullscreen may be unavailable. A lock can be revoked by the OS.
+let screenLock, requestingLock = false;
+function needsScreen() {
+  return fullPlayer.open && !playerClosing && !document.hidden && Boolean(currentTrack);
+}
+async function syncScreenLock() {
+  if (!needsScreen()) {
+    const previous = screenLock;
+    screenLock = null;
+    await previous?.release().catch(() => {});
+    return;
+  }
+  if (!navigator.wakeLock || requestingLock || (screenLock && !screenLock.released)) return;
+  requestingLock = true;
+  try {
+    const lock = await navigator.wakeLock.request("screen");
+    if (needsScreen()) screenLock = lock;
+    else await lock.release();
+  } catch {
+    // Low-power mode and browser policy may deny the request.
+  } finally {
+    requestingLock = false;
+  }
+}
+document.addEventListener("visibilitychange", syncScreenLock);
+addEventListener("pageshow", syncScreenLock);
+
+let interacting = false;
 function hideFocusControls() {
   clearTimeout(controlsTimer);
+  if (!fullPlayer.open || interacting) return;
   fullPlayer.classList.remove("controls-visible");
-  if (!focusToggle.checked) return;
   if (document.activeElement?.closest("#full-player .dialog-head, #full-player #deck")) {
     fullPlayer.focus({ preventScroll: true });
   }
 }
 
 function revealFocusControls() {
-  if (!focusToggle.checked) return;
+  if (!fullPlayer.open) return;
   fullPlayer.classList.add("controls-visible");
   clearTimeout(controlsTimer);
-  controlsTimer = setTimeout(hideFocusControls, 5000);
+  if (!interacting && currentTrack) controlsTimer = setTimeout(hideFocusControls, 4000);
 }
 
 function leaveFocus() {
   focusToggle.checked = false;
   focusButton.setAttribute("aria-pressed", "false");
   fullPlayer.classList.remove("focus-mode");
-  hideFocusControls();
+  revealFocusControls();
   if (ownsFullscreen && document.fullscreenElement) document.exitFullscreen().catch(() => {});
   ownsFullscreen = false;
 }
@@ -1410,6 +1454,7 @@ focusToggle.onchange = async () => {
   if (!focusToggle.checked) return leaveFocus();
   focusButton.setAttribute("aria-pressed", "true");
   fullPlayer.classList.add("focus-mode");
+  syncScreenLock();
   revealFocusControls();
   if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
     try {
@@ -1422,13 +1467,27 @@ focusToggle.onchange = async () => {
 document.addEventListener("fullscreenchange", () => {
   if (ownsFullscreen && !document.fullscreenElement) leaveFocus();
 });
-fullPlayer.addEventListener("click", (event) => {
+fullPlayer.addEventListener("pointerdown", event => {
+  interacting = true;
+  clearTimeout(controlsTimer);
+  if (event.pointerType === "mouse") revealFocusControls();
+});
+for (const type of ["pointerup", "pointercancel"]) {
+  window.addEventListener(type, () => {
+    if (!interacting) return;
+    interacting = false;
+    revealFocusControls();
+  });
+}
+fullPlayer.addEventListener("pointermove", event => {
+  if (event.pointerType === "mouse") revealFocusControls();
+});
+fullPlayer.addEventListener("click", () => {
   revealFocusControls();
+  syncScreenLock();
 });
 fullPlayer.addEventListener("input", revealFocusControls);
-fullPlayer.addEventListener("keydown", (event) => {
-  if (event.key === "Tab") revealFocusControls();
-});
+fullPlayer.addEventListener("keydown", revealFocusControls);
 $("#player-share").onclick = () => openShare(currentTrack);
 $("#share-dialog").addEventListener("close", revealFocusControls);
 
@@ -1445,6 +1504,8 @@ function openFullPlayer(opener) {
   playerOrigin = playerClipFrom(playerDock.contains(opener) ? playerDock : opener);
   $(".full-player-content").append(nowPanel, playerDock, $("#import-notice"), $("#toast"));
   fullPlayer.showModal();
+  revealFocusControls();
+  syncScreenLock();
   refreshLyrics();
   fullPlayer.scrollTop = 0;
   if (!playerMotionPreference.matches) {
@@ -1482,12 +1543,15 @@ fullPlayer.querySelector("form").addEventListener("submit", minimizeFullPlayer);
 
 fullPlayer.addEventListener("close", () => {
   if (fullPlayer.open) return;
+  clearTimeout(controlsTimer);
+  interacting = false;
+  syncScreenLock();
   leaveFocus();
   refreshLyrics();
   playerAnimation?.cancel();
   playerAnimation = null;
   playerClosing = false;
-  panelHome.append(nowPanel);
+  placeNowPanel();
   fullPlayer.before(playerDock);
   document.body.append($("#import-notice"), $("#toast"));
   const opener = fullPlayerOpener.getClientRects().length ? fullPlayerOpener : dockExpand;
@@ -1901,6 +1965,12 @@ function drawBlob(signal) {
   vizBlob.style.transform = `scale(${(.68 + blobLevel * 1.08).toFixed(3)})`;
 }
 
+let animateDock;
+if (!navigator.connection?.saveData) {
+  import("./glass.js?v=" + appVersion).then(module => { animateDock = module.animateDock; })
+    .catch(() => { /* The CSS surface also works offline. */ });
+}
+
 /* ---------- main loop ---------- */
 function frame(t) {
   requestAnimationFrame(frame);
@@ -1911,6 +1981,7 @@ function frame(t) {
   const theme = TH[S.theme];
   const mode = theme.viz[S.viz];
   const showViz = fullPlayer.open && mode !== "off" && !playerMotionPreference.matches;
+  if (!au.paused && (!fullPlayer.open || fullPlayer.classList.contains("controls-visible"))) animateDock?.(t, an, fd);
   if (!showViz && !theme.city) return;
   const d = signal(t);
   E += (d.bass - E) * 0.25;
@@ -2473,6 +2544,12 @@ function renderSharedTrack() {
   if (sharedNotice.hidden && track && !account) shareBus?.postMessage({ type: "check", track: sharedKey });
   sharedNotice.hidden = false;
   sharedTimer ??= setTimeout(dismissShared, 5000);
+  const cover = $("#shared-cover");
+  cover.hidden = !track;
+  if (track) {
+    cover.onerror = () => { cover.onerror = null; cover.src = genArt(track); };
+    cover.src = coverSrc(track);
+  }
   $("#shared-title").textContent = track?.title || "";
   const channel = sharedKey.split(":")[0];
   const message = loadError || missingChannels.includes(channel)
@@ -2876,6 +2953,7 @@ function showPage(focus = false) {
   for (const section of $$("main > [id^=page-]")) {
     section.hidden = section.id !== "page-" + page;
   }
+  placeNowPanel();
   if (page === "library") renderLibraryRows();
   const returnY = channelOrigin?.route === route ? channelOrigin.y : 0;
   if (channelOrigin?.detail !== route) channelOrigin = undefined;

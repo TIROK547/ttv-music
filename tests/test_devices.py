@@ -23,6 +23,13 @@ class PlaybackTest(unittest.TestCase):
             f"/api/devices?listener={listener}&name={name}", headers={"origin": origin}
         ))
 
+    @patch.dict("os.environ", {"TYNX_SITE_URL": "https://tynx.ir/"})
+    def test_tynx_and_legacy_origins(self):
+        for origin in ("https://tynx.ir", "https://music.example"):
+            self.assertIn("self", self.connect("player", origin=origin).receive_json())
+        with self.assertRaises(WebSocketDisconnect):
+            self.connect("other", origin="https://tynx.ir.example")
+
     def test_requires_origin_and_session(self):
         with self.assertRaises(WebSocketDisconnect):
             self.connect("other", origin="https://other.example")

@@ -204,13 +204,26 @@ def require_admin(user: User):
 Admin = Annotated[dict, Depends(require_admin, scope="function")]
 
 
+def site_origins(primary: str) -> set[str]:
+    return {primary} | {
+        url.rstrip("/") for key in ("ALTERNATE_SITE_URL", "TYNX_SITE_URL")
+        if (url := os.getenv(key))
+    }
+
+
+def frontend_url(request: Request) -> str:
+    # Only use a configured frontend for links containing recovery tokens.
+    primary = SITE_URL or str(request.base_url).rstrip("/")
+    tynx = os.getenv("TYNX_SITE_URL", "").rstrip("/")
+    source = request.headers.get("origin") or request.headers.get("x-tynx-site")
+    return tynx if tynx and source == tynx else primary
+
+
 def same_origin(request: Request):
     if request.method in {"GET", "HEAD"}:
         return
     origin = request.headers.get("origin")
-    allowed = {SITE_URL or str(request.base_url).rstrip("/")}
-    if alternate := os.getenv("ALTERNATE_SITE_URL"):
-        allowed.add(alternate.rstrip("/"))
+    allowed = site_origins(SITE_URL or str(request.base_url).rstrip("/"))
     if (request.headers.get("x-ttv-request") != "1"
             or request.headers.get("sec-fetch-site") not in {None, "same-origin"}
             or (origin and origin not in allowed)):
@@ -310,7 +323,7 @@ async def signup(body: Signup, request: Request, response: Response, db: DB):
         token = await create_email_link(db, user, body.email, "verify")
         if token:
             try:
-                await deliver_email(request.app.state.http, body.email, "verify", token)
+                await deliver_email(request.app.state.http, body.email, "verify", token, frontend_url(request))
                 result["verification_sent"] = True
             except HTTPException:
                 result["verification_sent"] = False
@@ -469,14 +482,14 @@ async def create_email_link(db, user, email, purpose):
     return token
 
 
-async def deliver_email(client, email, purpose, token):
+async def deliver_email(client, email, purpose, token, site_url):
     label = "Verify your recovery email" if purpose == "verify" else "Reset your password"
     try:
         response = await client.post("https://api.resend.com/emails", headers={
             "Authorization": f"Bearer {MAIL_KEY}",
         }, json={
             "from": MAIL_FROM, "to": [email], "subject": f"{label} · tynx",
-            "text": f"{label}: {SITE_URL}/#account?{purpose}={token}\n\nThis link expires in 30 minutes.",
+            "text": f"{label}: {site_url}/#account?{purpose}={token}\n\nThis link expires in 30 minutes.",
         })
         response.raise_for_status()
     except httpx.HTTPError as error:
@@ -499,7 +512,7 @@ async def recovery_email(body: RecoveryEmail, request: Request, user: User, db: 
         token = await create_email_link(db, user, body.email, "verify")
         if not token:
             raise HTTPException(401, "Sign in with your current password.")
-        await deliver_email(request.app.state.http, body.email, "verify", token)
+        await deliver_email(request.app.state.http, body.email, "verify", token, frontend_url(request))
     else:
         async with db.transaction():
             updated = await one(db, """
@@ -521,7 +534,7 @@ async def forgot(body: UsernameInput, request: Request, background: BackgroundTa
     if user and user["email"]:
         token = await create_email_link(db, user, user["email"], "reset")
         if token:
-            background.add_task(deliver_email, request.app.state.http, user["email"], "reset", token)
+            background.add_task(deliver_email, request.app.state.http, user["email"], "reset", token, frontend_url(request))
     return {"ok": True}
 
 

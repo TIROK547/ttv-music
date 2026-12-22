@@ -28,7 +28,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from accounts import (
     Admin, ChannelId, DB, CHANNEL_ACCESS, INVITE_ONLY, PRIVACY_POLICY_VERSION, RECOVERY, api, database, follow_state,
-    limit, one, optional_user, rows, same_origin,
+    frontend_url, limit, one, optional_user, rows, same_origin,
 )
 from avatars import avatar_response
 from devices import DeviceHub, devices
@@ -87,7 +87,7 @@ COOKIE_NOTICE = (BASE / "templates" / "cookie-notice.html").read_text(encoding="
 ASSET_VERSION = hashlib.sha256(
     (PAGE + LANDING_PAGE + ADMIN_PAGE + PRIVACY_PAGE + COOKIE_NOTICE + PRIVACY_POLICY_VERSION).encode() + b"".join(
         (BASE / "static" / name).read_bytes()
-        for name in ("landing.css", "landing.js", "landing-records.js", "style.css", "listener.css", "app.js", "devices.js", "community.js", "forms.js", "feed.js", "admin.js", "sw.js", "icon.svg", "icon.png")
+        for name in ("landing.css", "landing.js", "landing-records.js", "style.css", "listener.css", "glass.js", "app.js", "devices.js", "community.js", "forms.js", "feed.js", "admin.js", "sw.js", "icon.svg", "icon.png")
     )
 ).hexdigest()[:12]
 MAX_USERS = max(0, int(os.getenv("MAX_USERS_PER_HOUR", "20")))
@@ -380,7 +380,7 @@ async def get_track(request: Request, tid: int, channel: str | None) -> Publishe
 @app.get("/api/media/share-qr/{tid}")
 async def share_qr(request: Request, tid: int, channel: str):
     await get_track(request, tid, channel)
-    link = URL(os.getenv("SITE_URL") or str(request.base_url)).include_query_params(track=f"{channel}:{tid}")
+    link = URL(frontend_url(request)).include_query_params(track=f"{channel}:{tid}")
     image = qrcode.make(str(link), image_factory=PyPNGImage, box_size=8)
     buffer = io.BytesIO()
     image.save(buffer)
