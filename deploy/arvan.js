@@ -46,7 +46,7 @@ async function serve(request) {
   if (!asset && !["/index.html","/listen.html","/privacy.html","/sw.js","/manifest.webmanifest"].includes(file))
     return new Response("Not found", {status: 404});
   const cache = asset && url.hostname === "tynx.ir" && request.method === "GET" && typeof caches !== "undefined" ? caches.default : null;
-  const key = new Request("https://tynx.ir/tynx-259cf0f" + file + url.search);
+  const key = new Request("https://tynx.ir/tynx-9b69676" + file + url.search);
   if (cache) {
     const hit = await cache.match(key).catch(() => null);
     if (hit) {
@@ -55,7 +55,7 @@ async function serve(request) {
       return cached;
     }
   }
-  const res = await fetch("https://tirok-ttv-music-frontend.s3.ir-central1.arvanstorage.ir/tynx-259cf0f" + file, {method: request.method});
+  const res = await fetch("https://tirok-ttv-music-frontend.s3.ir-central1.arvanstorage.ir/tynx-9b69676" + file, {method: request.method});
   if (!res.ok) return new Response(null, {status: res.status});
   const reply = new Response(res.body, res);
   reply.headers.set("Cache-Control", asset ? "public, max-age=3600" : "no-cache");
