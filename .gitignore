@@ -1,6 +1,5 @@
 # secrets
-.env
-.env.*
+.env*
 !.env.example
 .vercel/
 *.session
@@ -23,9 +22,8 @@ venv/
 .idea/
 .DS_Store
 Thumbs.db
-.vercel
-.env*
 
+# deployment state and generated output
 .netlify/
 .wrangler/
 dist/

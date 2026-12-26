@@ -229,6 +229,8 @@ On mobile, swipe left or right across the main page to move between **Home**, **
 
 ## Project layout
 
+Browse the [player screenshots](screenshots/) for examples of synced lyrics, search, channel discovery, and playback settings.
+
 ```
 app.py              FastAPI player, library cache, media redirects, visitor limit
 accounts.py         Account, listening activity, channel and admin API
