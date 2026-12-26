@@ -9,6 +9,7 @@ from telethon import errors
 from telethon.tl.types import Channel
 
 from library import Library
+from storage import S3_PREFIX
 from scripts.sync_library import S3Bucket, StoredObject, music_tags, sync_library
 
 
@@ -32,7 +33,7 @@ class ListObjectsTest(unittest.TestCase):
         self.bucket.name = "music"
         self.bucket.client = Mock()
         self.list_page = self.bucket.client.list_objects_v2
-        self.prefix = "ttv-music/channel/"
+        self.prefix = f"{S3_PREFIX}/channel/"
         self.params = {"Bucket": "music", "Prefix": self.prefix}
         self.timeout = ReadTimeoutError(endpoint_url="https://storage.example/music")
 
@@ -86,7 +87,7 @@ class ArchiveTest(unittest.IsolatedAsyncioTestCase):
                 yield track
 
         tg.iter_messages = no_tracks
-        old_zip = f"ttv-music/{name}/archives/old/playlist.zip"
+        old_zip = f"{S3_PREFIX}/{name}/archives/old/playlist.zip"
         storage.list_objects.return_value = {old_zip: Mock()}
         storage.url.side_effect = lambda key: f"https://storage.example/music/{key}"
         zip_url = "https://storage.example/music/playlist.zip"
@@ -106,7 +107,7 @@ class TelegramDownloadTest(unittest.IsolatedAsyncioTestCase):
         storage = Mock()
         storage.list_objects.return_value = {}
         if not timeout_on_cover:
-            storage.list_objects.return_value = {"ttv-music/playlist/index.json": Mock()}
+            storage.list_objects.return_value = {f"{S3_PREFIX}/playlist/index.json": Mock()}
             storage.read_index.return_value = Library(channel="playlist", channel_title="Playlist", tracks={})
         storage.url.side_effect = lambda key: f"https://storage.example/music/{key}"
         entity = Mock(spec=Channel, title="Playlist")

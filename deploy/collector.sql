@@ -1,7 +1,7 @@
 -- Keep one job and the existing Vault entries. Run only after verifying the API
 -- accepts the configured bearer token and has its sync and S3 write credentials.
 select cron.alter_job(
-  (select jobid from cron.job where jobname = 'ttv-music-collector'),
+  (select jobid from cron.job where jobname in ('tynx-collector', 'ttv-music-collector')),
   schedule := '30 seconds', active := true,
   command := $job$
     select net.http_get(

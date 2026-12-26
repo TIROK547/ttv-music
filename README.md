@@ -1,5 +1,7 @@
 # tynx
 
+[GitHub repository](https://github.com/TIROK547/tynx)
+
 See [live hosting and rollback](deploy/README.md) for the Netlify frontend, Cloudflare route, temporary Railway API, public ParsPack setting and Supabase scheduler. The private-storage instructions below describe the default configuration.
 
 A Vercel-ready version of [TT Music](https://github.com/TIROK547/tt-music) for playing music from Telegram channels.
@@ -65,10 +67,10 @@ In `/admin`, listening time uses synced playback history. Active site time is es
 1. Get `API_ID` and `API_HASH` from [Telegram's API development tools](https://my.telegram.org). Install `requirements.txt` and run `python login.py` to generate a dedicated `TG_SESSION`. Set all three in the Vercel production environment.
 2. Set `SUPABASE_SYNC_DB_URL` to the Supabase **Session pooler** (port 5432) or a direct Postgres connection with `sslmode=require`. The collector uses a session advisory lock so overlapping calls cannot upload tracks concurrently. Set a random `CRON_SECRET` with `openssl rand -hex 32`. Deploy with Vercel Fluid Compute enabled. Existing managed S3 indexes seed Postgres so their ready tracks stay playable during the switch.
 3. In Supabase, enable the `pg_cron` and `pg_net` extensions. In Vault, create `ttv_collector_url` with the full production URL ending in `/api/internal/collect` and `ttv_collector_secret` with the same value as Vercel's `CRON_SECRET`. If Deployment Protection covers that URL, configure the scheduler with the project's automation bypass header.
-4. Schedule the call in the Supabase SQL Editor. Use `* * * * *` if your Supabase Postgres version supports only minute intervals.
+4. For a new installation, schedule the call in the Supabase SQL Editor. If the collector is already scheduled, update it with [collector.sql](deploy/collector.sql) instead. Use `* * * * *` if your Supabase Postgres version supports only minute intervals.
 
    ```sql
-   select cron.schedule('ttv-music-collector', '30 seconds', $job$
+   select cron.schedule('tynx-collector', '30 seconds', $job$
      select net.http_get(
        url := target.decrypted_secret,
        headers := jsonb_build_object('Authorization', 'Bearer ' || secret.decrypted_secret),
@@ -115,7 +117,8 @@ Player settings are environment variables in Vercel, or in `.env` for local runs
 
 | Variable | Default | What it does |
 |---|---|---|
-| `LIBRARY_URL` | required for playback | Public `index.json` URL printed by the sync job. With `CHANNELS`, use an S3 URL ending in `/ttv-music/<channel>/index.json`. |
+| `S3_PREFIX` | `tynx` for new buckets | Set the same value on the player, sync worker and collector. Existing deployments default to `ttv-music`. Changing this setting does not move media. |
+| `LIBRARY_URL` | required for playback | Public `index.json` URL printed by the sync job. With `CHANNELS`, use an S3 URL ending in `/tynx/<channel>/index.json`. |
 | `CHANNELS` | uses one index if unset | Comma-separated public Telegram channel usernames synced to the same S3 bucket |
 | `SITE_NAME` | `tynx` | Site name in the page title and navigation |
 | `DEFAULT_THEME` | `system` | `dark`, `light`, `system`, `terminal`, `spotify`, `cyberpunk`, `study`, `arcade`, `minecraft`, `omarchy`, `windows11`, or `vicecity`. Visitors can switch, and their choice is remembered |

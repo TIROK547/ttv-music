@@ -5,8 +5,18 @@ import boto3
 from botocore.config import Config
 
 
+# Existing buckets predate the rename. New installations set S3_PREFIX=tynx.
+S3_PREFIX = os.getenv("S3_PREFIX") or "ttv-music"
+if S3_PREFIX not in {"tynx", "ttv-music"}:
+    raise ValueError("S3_PREFIX must be tynx or ttv-music")
+
+
+def legacy_prefix(channel):
+    return f"{S3_PREFIX}/{channel}"
+
+
 def channel_prefix(channel, generation):
-    return f"ttv-music/{channel}/{generation}"
+    return f"{legacy_prefix(channel)}/{generation}"
 
 
 class PrivateMedia:

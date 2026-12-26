@@ -68,7 +68,7 @@ Local `.env` and `.env.railway` are ignored by Git. Keep them owner-readable
 only. Change any exposed keys in ParsPack and update both providers and local
 files before revoking the old key.
 
-Supabase Cron runs one job named `ttv-music-collector`. The Vault entry
+New installations use `tynx-collector`. Production already runs `ttv-music-collector`. Update that job with `deploy/collector.sql` without creating a second schedule. The Vault entry
 `ttv_collector_url` should point directly to the active backend's
 `/api/internal/collect`, avoiding proxy timeouts. Its secret must match
 `CRON_SECRET`. Apply [collector.sql](collector.sql) to an existing job.

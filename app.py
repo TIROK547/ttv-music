@@ -34,7 +34,7 @@ from avatars import avatar_response
 from devices import DeviceHub, devices
 from library import ChannelTrack, Library, PublishedTrack
 from lyrics import find_lyrics
-from storage import PrivateMedia, channel_prefix
+from storage import PrivateMedia, channel_prefix, legacy_prefix
 
 LIBRARY_URL = os.getenv("LIBRARY_URL", "").strip()
 DATABASE_URL = os.getenv("SUPABASE_DB_URL", "").strip()
@@ -54,12 +54,12 @@ def configured_libraries() -> tuple[dict[str | None, str], str]:
     if not CHANNELS:
         return ({None: LIBRARY_URL} if LIBRARY_URL else {}), ""
     reference = httpx.URL(LIBRARY_URL)
-    prefix, _, suffix = reference.path.rpartition("/ttv-music/")
-    legacy, _, filename = suffix.partition("/")
-    if not reference.host or not re.fullmatch(r"[a-z0-9_]+", legacy) or filename != "index.json":
-        raise ValueError("CHANNELS needs an S3 LIBRARY_URL ending in /ttv-music/<channel>/index.json")
+    match = re.fullmatch(r"(.*)/(tynx|ttv-music)/([a-z0-9_]+)/index[.]json", reference.path)
+    if not reference.host or not match:
+        raise ValueError("CHANNELS needs an S3 LIBRARY_URL ending in /tynx/<channel>/index.json")
+    prefix, root, legacy = match.groups()
     return {
-        channel: str(reference.copy_with(path=f"{prefix}/ttv-music/{channel}/index.json"))
+        channel: str(reference.copy_with(path=f"{prefix}/{root}/{channel}/index.json"))
         for channel in CHANNELS
     }, legacy
 
@@ -278,7 +278,7 @@ account_connection = asynccontextmanager(database)
 def managed_cache(request, channel, prefix):
     key = f"{prefix}/index.json"
     caches = request.app.state.libraries
-    slot = (channel, prefix == f"ttv-music/{channel}")
+    slot = (channel, prefix == legacy_prefix(channel))
     if slot not in caches or caches[slot].url != key:
         caches[slot] = LibraryCache(request.app.state.http, key, channel, request.app.state.media)
     return caches[slot]
@@ -326,7 +326,7 @@ async def managed_library(request, row, track_id=None, *, include_tracks=True):
                        photo_url=row["photo_url"], archive_url=row["archive_url"]), prefix
     library = await managed_cache(request, channel, prefix).get()
     if library is None and row["visibility"] == "public" and channel in LEGACY_BRIDGE_CHANNELS:
-        prefix = f"ttv-music/{channel}"
+        prefix = legacy_prefix(channel)
         library = await managed_cache(request, channel, prefix).get()
     return library, prefix
 
@@ -514,7 +514,7 @@ def media_redirect(request: Request, url: AnyHttpUrl, *, download: bool = False)
         prefix = request.state.media_prefix
         try:
             key = storage.key(url, prefix)
-            if prefix == f"ttv-music/{request.state.channel['id']}":
+            if prefix == legacy_prefix(request.state.channel['id']):
                 folder = key.removeprefix(prefix + "/").partition("/")[0]
                 if folder not in {"tracks", "avatar", "archives"}:
                     raise ValueError("Invalid legacy media folder")

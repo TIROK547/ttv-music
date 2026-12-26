@@ -26,7 +26,7 @@ from scripts.sync_library import (
     PrivateChannelMembershipRequired, S3Bucket, download_telegram_media, private_invite_entity,
     publish_archive, publish_track, resolve_private_invite, stored_music_tags, track_metadata,
 )
-from storage import channel_prefix
+from storage import S3_PREFIX, channel_prefix
 
 logger = logging.getLogger(__name__)
 # HTTPX logs full search URLs at INFO, including titles from private channels.
@@ -460,7 +460,7 @@ async def maintain_storage(db, storage, *, archive_limit):
     if any(not str(track.audio_url).startswith(storage.url(prefix + "/tracks/")) for track in tracks.values()):
         raise ValueError("Track belongs to a different storage prefix")
     if os.getenv("S3_PUBLIC_READ") != "1":
-        await asyncio.to_thread(storage.check_private, "ttv-music")
+        await asyncio.to_thread(storage.check_private, S3_PREFIX)
     existing = await asyncio.to_thread(storage.list_objects, prefix + "/archives/")
     with TemporaryDirectory(prefix="tynx-archive-") as directory:
         url = await asyncio.to_thread(publish_archive, storage, tracks, existing, prefix, archive["id"], Path(directory))
@@ -518,7 +518,7 @@ async def collect_once(*, serverless=True):
                     if check:
                         await check_channel_data(tg, db, check)
                     if (channel or audio_due) and os.getenv("S3_PUBLIC_READ") != "1":
-                        await asyncio.to_thread(storage.check_private, "ttv-music")
+                        await asyncio.to_thread(storage.check_private, S3_PREFIX)
                     if audio_due and await next_audio(tg, db, storage, cache, priority_only=True):
                         transferred += 1
                     if channel and loop.time() - started < 45:

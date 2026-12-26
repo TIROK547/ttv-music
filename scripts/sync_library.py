@@ -33,7 +33,7 @@ from telethon.tl.types import Channel, ChatInviteAlready, InputMessagesFilterMus
 from cover_art import embedded_cover, read_embedded_cover, thumbnail_edge
 from library import Library, PublishedTrack
 from media_duration import duration_of, read_duration
-from storage import channel_prefix
+from storage import S3_PREFIX, channel_prefix, legacy_prefix
 
 PART_SIZE = 32 * 1024 * 1024
 LIST_PAGE_SIZE = 100
@@ -473,7 +473,7 @@ async def sync_library(tg: TelegramClient, storage: S3Bucket, channel: str, work
     if not isinstance(entity, Channel):
         raise TypeError("CHANNELS must contain public Telegram channel usernames")
 
-    prefix = channel_prefix(channel, generation) if generation else f"ttv-music/{channel}"
+    prefix = channel_prefix(channel, generation) if generation else legacy_prefix(channel)
     index_key = f"{prefix}/index.json"
     print(f"Listing stored objects for @{channel}", flush=True)
     existing = await asyncio.to_thread(storage.list_objects, f"{prefix}/")
@@ -623,7 +623,7 @@ async def sync_managed(tg, storage, dsn):
         if not locked[0]:
             raise SystemExit("Another managed sync is running.")
         try:
-            await asyncio.to_thread(storage.check_private, "ttv-music")
+            await asyncio.to_thread(storage.check_private, S3_PREFIX)
             await purge_deleted_media(db, storage)
             await db.execute("delete from music.auth_limits where expires_at <= now()")
             await db.execute("delete from music.sessions where expires_at <= now()")

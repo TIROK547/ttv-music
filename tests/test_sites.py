@@ -4,6 +4,18 @@ from unittest.mock import patch
 from fastapi import HTTPException, Request
 
 import accounts
+import app
+
+
+class LibraryUrlTest(unittest.TestCase):
+    @patch.object(app, "CHANNELS", ("one", "two"))
+    def test_new_and_existing_library_paths(self):
+        for root in ("tynx", "ttv-music"):
+            base = f"https://storage.example/bucket/{root}"
+            with patch.object(app, "LIBRARY_URL", f"{base}/one/index.json"):
+                urls, original = app.configured_libraries()
+                self.assertEqual(original, "one")
+                self.assertEqual(urls["two"], f"{base}/two/index.json")
 
 
 @patch.object(accounts, "SITE_URL", "https://music.tirok.ir")
